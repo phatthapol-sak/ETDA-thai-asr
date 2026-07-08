@@ -1,0 +1,43 @@
+# ══════════════════════════════════════════════════════════════════════════
+#  Thai ASR & Speaker Diarization Pipeline — requirements.txt
+#  Environment: CUDA 12.4  |  torch 2.4.1+cu124  |  Python 3.10+
+#  RTX 4090 (Ada Lovelace, sm_89)
+# ══════════════════════════════════════════════════════════════════════════
+
+# ── PyTorch — already installed (torch==2.4.1+cu124) ─────────────────────
+# DO NOT reinstall torch/torchaudio here to avoid overwriting the cu124 build.
+# If starting fresh, install manually first:
+#   pip install torch==2.4.1+cu124 torchaudio==2.4.1+cu124 \
+#       --extra-index-url https://download.pytorch.org/whl/cu124
+
+# ── Speaker Diarization ────────────────────────────────────────────────────
+# IMPORTANT: Stay on 3.x — pyannote 4.x causes >9.5 GB VRAM spike
+pyannote.audio==3.3.2
+
+# ── ASR / Transformers ─────────────────────────────────────────────────────
+transformers>=4.40.0,<5.0.0
+accelerate>=0.30.0
+sentencepiece
+protobuf
+
+# ── Audio I/O & Preprocessing ─────────────────────────────────────────────
+soundfile>=0.12.1
+librosa>=0.10.0
+noisereduce>=3.0.0
+nara-wpe>=0.0.9
+pydub>=0.25.1
+
+# ── Web UI ─────────────────────────────────────────────────────────────────
+gradio>=4.27.0
+
+# ── MCP Server ─────────────────────────────────────────────────────────────
+mcp[cli]>=1.0.0
+
+# ── LLM / Summarizer ──────────────────────────────────────────────────────
+openai>=1.30.0
+python-docx>=1.1.0
+
+# ── Utilities ─────────────────────────────────────────────────────────────
+python-dotenv>=1.0.0
+tqdm>=4.66.0
+numpy>=1.24.0,<2.0.0

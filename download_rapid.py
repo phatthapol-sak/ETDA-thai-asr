@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+import argparse
+import sys
+import subprocess
+import requests
+import tempfile
+import re
+import time
+from pathlib import Path
+
+def extract_video_id(url: str) -> str:
+    """ดึงรหัส Video ID จากลิงก์ YouTube"""
+    match = re.search(r"(?:v=|/)([0-9A-Za-z_-]{11}).*", url)
+    if match:
+        return match.group(1)
+    return url if len(url) == 11 else None
+
+def sanitize_filename(name: str) -> str:
+    """ลบอักขระพิเศษที่ห้ามตั้งเป็นชื่อไฟล์ออก เพื่อป้องกัน Error ตอนเซฟ"""
+    return re.sub(r'[\\/*?:"<>|]', "", name).strip()
+
+def download_audio(youtube_url: str, output_path: str):
+    video_id = extract_video_id(youtube_url)
+    if not video_id:
+        print("❌ Error: ลิงก์ YouTube ไม่ถูกต้อง ไม่พบ Video ID")
+        sys.exit(1)
+
+    print(f"\n{'─' * 60}")
+    print(f"  🚀 Bypassing YouTube via RapidAPI (Opachi)")
+    print(f"  Video ID : {video_id}")
+    print(f"{'─' * 60}")
+
+    # 🚨 อย่าลืมเอา API Key ของคุณมาใส่ตรงนี้นะครับ! 🚨
+    RAPIDAPI_KEY = "9b77f1d1e3msh91a0f248568b595p11160cjsn4d6cc582662c"
+    RAPIDAPI_HOST = "youtube-mp4-mp3-downloader.p.rapidapi.com"
+
+    headers = {
+        "x-rapidapi-key": RAPIDAPI_KEY,
+        "x-rapidapi-host": RAPIDAPI_HOST
+    }
+
+    # ────────────────────────────────────────────────────────────
+    # ขั้นตอนที่ 1: ขอ "บัตรคิว (progressId)" และ "ชื่อคลิป (title)"
+    # ────────────────────────────────────────────────────────────
+    print("  📥 [1/3] กำลังส่งคำสั่งดาวน์โหลดไปที่เซิร์ฟเวอร์...")
+    download_api_url = f"https://{RAPIDAPI_HOST}/api/v1/download"
+    querystring = {
+        "format": "mp3",
+        "id": video_id,
+        "audioQuality": "128",
+        "addInfo": "false"
+    }
+
+    video_title = "Unknown_Title"
+
+    try:
+        response = requests.get(download_api_url, headers=headers, params=querystring, timeout=20)
+        response.raise_for_status()
+        data = response.json()
+        
+        progress_id = data.get("progressId")
+        if not progress_id:
+            print(f"  ❌ ไม่พบบัตรคิวจาก API Response: {data}")
+            sys.exit(1)
+            
+        # ดึงชื่อคลิปออกมาจาก JSON
+        video_title = data.get("title", "Unknown_Title")
+        print(f"  🎬 ชื่อคลิป: {video_title}")
+        print(f"  ✅ ได้รับบัตรคิวแล้ว (ID: {progress_id})")
+        
+    except Exception as e:
+        print(f"  ❌ Failed to initiate download: {e}")
+        sys.exit(1)
+
+    # ────────────────────────────────────────────────────────────
+    # ขั้นตอนที่ 2: วนลูปเช็กสถานะการแปลงไฟล์
+    # ────────────────────────────────────────────────────────────
+    print("  ⏳ [2/3] กำลังรอเซิร์ฟเวอร์ประมวลผลไฟล์ (อาจใช้เวลา 10-30 วินาที หรือนานกว่านั้นสำหรับคลิปยาว)...")
+    progress_api_url = f"https://{RAPIDAPI_HOST}/api/v1/progress"
+    
+    download_url = None
+    max_retries = 120 # รอได้สูงสุด 120 รอบ (รอบละ 3 วินาที = ประมาณ 6 นาที)
+    
+    for attempt in range(max_retries):
+        try:
+            prog_res = requests.get(progress_api_url, headers=headers, params={"id": progress_id}, timeout=10)
+            prog_data = prog_res.json()
+            
+            # ดึงลิงก์ดาวน์โหลด
+            download_url = prog_data.get("downloadUrl") or prog_data.get("url") or prog_data.get("link")
+            
+            if download_url:
+                print("\n  ✅ เซิร์ฟเวอร์แปลงไฟล์เสร็จเรียบร้อย! ได้ลิงก์ดาวน์โหลดแล้ว")
+                break
+                
+            status_text = prog_data.get("msg") or prog_data.get("status") or "Processing..."
+            print(f"     > สถานะ: {status_text} (พยายามครั้งที่ {attempt+1}/{max_retries})")
+            time.sleep(3)
+            
+        except Exception as e:
+            print(f"     > ⚠️ API Error ระหว่างรอ: {e}")
+            time.sleep(3)
+            
+    if not download_url:
+        print("\n  ❌ หมดเวลารอ (Timeout) เซิร์ฟเวอร์ประมวลผลนานเกินไป")
+        sys.exit(1)
+
+    # ────────────────────────────────────────────────────────────
+    # ขั้นตอนที่ 3: โหลดไฟล์ .mp3 ลงเครื่อง และแปลงเป็น .wav 16kHz
+    # ────────────────────────────────────────────────────────────
+    print("  ⬇️ [3/3] กำลังดาวน์โหลดไฟล์เสียงเข้า RunPod...")
+    temp_audio = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
+    try:
+        audio_res = requests.get(download_url, stream=True, timeout=30)
+        audio_res.raise_for_status()
+        with open(temp_audio.name, 'wb') as f:
+            for chunk in audio_res.iter_content(chunk_size=8192):
+                f.write(chunk)
+    except Exception as e:
+        print(f"  ❌ Download failed: {e}")
+        Path(temp_audio.name).unlink(missing_ok=True)
+        sys.exit(1)
+
+    print("  🎛️ Converting to 16 kHz Mono WAV (PCM-16)...")
+    
+    # ถ้า output_path เป็นโฟลเดอร์ ให้เซฟด้วยชื่อคลิป
+    out_path = Path(output_path)
+    if out_path.is_dir():
+        safe_title = sanitize_filename(video_title)
+        final_path = str(out_path / f"{safe_title}.wav")
+    else:
+        if output_path == "test_audio.wav":
+            safe_title = sanitize_filename(video_title)
+            final_path = f"{safe_title}.wav"
+        else:
+            final_path = str(out_path.with_suffix(".wav"))
+    
+    # 🚨 โค้ด FFmpeg สมบูรณ์พร้อมรัน 🚨
+    ffmpeg_cmd = [
+        "ffmpeg", "-i", temp_audio.name,
+        "-ac", "1",
+        "-ar", "16000",
+        "-acodec", "pcm_s16le",
+        "-y",
+        "-loglevel", "error",
+        final_path
+    ]
+
+    try:
+        subprocess.run(ffmpeg_cmd, check=True)
+        size_mb = Path(final_path).stat().st_size / (1024 * 1024)
+        print(f"\n{'═' * 60}")
+        print(f"  ✅ Ready for ASR Pipeline!")
+        print(f"  File : {final_path}")
+        print(f"  Size : {size_mb:.1f} MB")
+        print(f"{'═' * 60}\n")
+        print(f"FINAL_PATH:{final_path}")
+    except subprocess.CalledProcessError:
+        print("  ❌ FFmpeg conversion failed.")
+    finally:
+        # เคลียร์ไฟล์ขยะ MP3 ทิ้งเสมอเพื่อไม่ให้เปลืองพื้นที่ RunPod
+        Path(temp_audio.name).unlink(missing_ok=True)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Download YouTube audio via RapidAPI (2-Steps).")
+    parser.add_argument("url", type=str, help="YouTube URL or Video ID")
+    parser.add_argument("-o", "--output", type=str, default="test_audio.wav", help="Output WAV filename (optional)")
+    args = parser.parse_args()
+
+    download_audio(args.url, args.output)
