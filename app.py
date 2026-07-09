@@ -435,7 +435,7 @@ def build_ui() -> gr.Blocks:
                 )
 
             # ── Tab 2: History ─────────────────────────────────────────────
-            with gr.TabItem("History (Jobs)"):
+            with gr.TabItem("History (Jobs)") as history_tab:
                 with gr.Row(equal_height=True):
                     with gr.Column(scale=9):
                         gr.Markdown("### Job History")
@@ -484,6 +484,10 @@ def build_ui() -> gr.Blocks:
                 history_table.select(
                     fn=view_job_details,
                     inputs=[], outputs=_detail_outputs,
+                )
+                history_tab.select(
+                    fn=refresh_history,
+                    inputs=[], outputs=_refresh_outputs,
                 )
 
             # ── Tab 3: AI Summarizer ───────────────────────────────────────
