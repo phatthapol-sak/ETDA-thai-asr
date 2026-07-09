@@ -54,11 +54,7 @@ _STATUS_BADGES = {
     "idle": "⚪ Idle", "unknown": "❓ Unknown",
 }
 
-# Sentinel for DownloadButton reset
-_NO_DL = (
-    gr.update(visible=False), gr.update(visible=False),
-    gr.update(visible=False), gr.update(visible=False),
-)
+
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -174,7 +170,7 @@ def start_processing(
         min_speakers=int(min_speakers) if min_speakers and int(min_speakers) > 0 else None,
         max_speakers=int(max_speakers) if max_speakers and int(max_speakers) > 0 else None,
     )
-    start_pipeline_thread(file_path=stable_path, settings=settings, owner="anonymous")
+    start_pipeline_thread(file_path=stable_path, settings=settings, owner="anonymous", source_url=(youtube_url or "").strip())
 
     yield (_status_md("processing", "Starting", "Initializing job…", 0),
            gr.update(visible=True), "", "", None)
@@ -190,7 +186,7 @@ def start_processing(
         md     = _status_md(status, phase, msg, pct)
 
         if status == "completed":
-            j, s, a = _load_results(state.get("output_dir", ""))
+            j, s, a = _load_results(state.get("run_dir", ""))
             yield md, gr.update(visible=True), j, s, a
             return
         elif status in ("error", "canceled"):
@@ -212,31 +208,22 @@ def cancel_processing():
 # Tab 2 — History callbacks
 # ═══════════════════════════════════════════════════════════════════════════
 
-def refresh_history():
-    """Scan run directories and return table rows + reset detail panel."""
-    jobs = list_all_jobs()
-    rows = [
-        [
-            j.get("audio_filename", "—"),
-            j.get("model_used", "—"),
-            _status_badge(j.get("status", "unknown")),
-            j.get("audio_duration", "—"),
-            j.get("created_at", "—"),
-        ]
-        for j in jobs
-    ]
-    return rows, gr.update(visible=False), "", "", "", None, *_NO_DL
-
 
 def view_job_details(evt: gr.SelectData):
     """Populate Quick View panel when a row is selected."""
+    _empty_header = (
+        "<div style='display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px;'>"
+        "<h3 style='margin:0'>🔍 Quick View</h3>"
+        "</div>"
+    )
+    _empty = (_empty_header, gr.update(visible=False), "<em style='color:var(--body-text-color-subdued, #9ca3af)'>👆 Select a row from the table above to view details.</em>")
     if evt is None or evt.index is None:
-        return gr.update(visible=False), "", "", "", None, *_NO_DL
+        return _empty
 
     row_idx = evt.index[0] if isinstance(evt.index, (list, tuple)) else int(evt.index)
     jobs = list_all_jobs()
     if not (0 <= row_idx < len(jobs)):
-        return gr.update(visible=False), "", "", "", None, *_NO_DL
+        return _empty
 
     job  = jobs[row_idx]
     jid  = job["job_id"]
@@ -244,50 +231,114 @@ def view_job_details(evt: gr.SelectData):
 
     if not run_dir.is_dir():
         gr.Warning(f"Run directory not found: {jid}")
-        return gr.update(visible=False), "", "", "", None, *_NO_DL
+        return _empty_header, gr.update(visible=False), f"<em style='color:var(--error-text-color, #ef4444)'>Run directory not found: {jid}</em>"
 
     meta = load_metadata(run_dir)
     _, srt_text, audio_path = _load_results(str(run_dir))
 
-    def _row(label, value):
-        return f"<div style='margin-bottom:5px'><strong>{label}:</strong> {value}</div>"
+    # ── Status color ──
+    status = meta.get("status", "unknown")
+    status_color = _STATUS_COLORS.get(status, "#6b7280")
+    status_text = _STATUS_BADGES.get(status, f"❓ {status}")
 
-    meta_md = "\n".join([
-        _row("ID",              jid),
-        _row("Status",          _status_badge(meta.get("status", "unknown"))),
-        _row("Model",           meta.get("model_used", "—")),
-        _row("File",            meta.get("audio_filename", "—")),
-        _row("File size",       f"{meta.get('file_size_mb', '—')} MB"),
-        _row("Duration",        f"{meta.get('audio_duration', '—')} ({meta.get('audio_duration_seconds', 0)}s)"),
-        _row("Created",         meta.get("created_at", "—")),
-        _row("Started",         meta.get("started_at", "—")),
-        _row("Completed",       meta.get("completed_at", "—")),
-        _row("Transcribe time", _fmt_time(meta.get("transcribe_time", 0))),
-        _row("Realtime factor", f"{meta.get('realtime_factor', 0)}x"),
+    # ── Metadata rows ──
+    def _row(label, value, icon=""):
+        return (
+            f'<div style="display:flex; padding:6px 0;">'
+            f'<div style="width:160px; color:var(--body-text-color-subdued, #6b7280); font-size:0.9em; flex-shrink:0;">{icon} {label}</div>'
+            f'<div style="font-size:0.95em; color:var(--body-text-color, #111827); font-weight:500;">{value}</div>'
+            f'</div>'
+        )
+
+    meta_rows_list = [
+        _row("Job ID",          jid, "🔖"),
+        _row("Name",            meta.get("audio_filename", "—"), "📁"),
+    ]
+    if meta.get("source_url"):
+        meta_rows_list.append(_row("Link", f"<a href='{meta['source_url']}' target='_blank' style='color:#3b82f6;text-decoration:none;'>{meta['source_url']}</a>", "🔗"))
+    
+    meta_rows_list.extend([
+        _row("Status",          f"<span style='color:{status_color};font-weight:600'>{status_text}</span>", "📊"),
+        _row("Model",           meta.get("model_used", "—"), "🤖"),
+        _row("File size",       f"{meta.get('file_size_mb', '—')} MB", "💾"),
+        _row("Duration",        f"{meta.get('audio_duration', '—')} ({meta.get('audio_duration_seconds', 0)}s)", "⏱️"),
+        _row("Created",         meta.get("created_at", "—"), "📅"),
+        _row("Started",         meta.get("started_at", "—"), "▶️"),
+        _row("Completed",       meta.get("completed_at", "—"), "✅"),
+        _row("Transcribe time", _fmt_time(meta.get("transcribe_time", 0)), "⚡"),
+        _row("Realtime factor", f"{meta.get('realtime_factor', 0)}x", "📈"),
     ])
+    meta_rows = "\n".join(meta_rows_list)
 
+    # ── Settings ──
     settings = meta.get("settings", {})
     if settings:
-        items = "".join(f"<li><strong>{k}</strong>: <code>{v}</code></li>" for k, v in settings.items())
+        settings_rows = "\n".join([_row(k, str(v), "▪") for k, v in settings.items()])
+        settings_items = f'<div style="display:flex; flex-direction:column; gap:2px; padding-top:4px;">{settings_rows}</div>'
     else:
-        items = "<li><em>No parameters recorded.</em></li>"
-    params_md = f"<ul style='font-size:0.9em;color:#4b5563'>{items}</ul>"
+        settings_items = '<div style="padding:6px 0;"><em style="color:var(--body-text-color-subdued, #9ca3af)">No parameters recorded.</em></div>'
 
-    def _dl(name):
-        p = run_dir / name
-        return gr.update(value=str(p), visible=p.is_file())
+    # ── Download links ──
+    dl_links = []
+    for label, fname, color in [
+        ("📄 TXT", "transcript.txt", "#3b82f6"),
+        ("📝 SRT", "transcript.srt", "#8b5cf6"),
+        ("🎬 VTT", "transcript.vtt", "#06b6d4"),
+        ("📋 JSON", "transcript.json", "#10b981"),
+    ]:
+        p = run_dir / fname
+        if p.is_file():
+            dl_links.append(
+                f'<a href="/file={p}" download="{fname}" '
+                f'style="display:inline-flex;align-items:center;gap:4px;padding:6px 14px;margin:3px;'
+                f'background:{color};color:#fff;border-radius:6px;text-decoration:none;'
+                f'font-size:0.82em;font-weight:500;transition:opacity 0.2s" '
+                f'onmouseover="this.style.opacity=0.85" onmouseout="this.style.opacity=1">{label}</a>'
+            )
+    dl_bar = "".join(dl_links) if dl_links else ""
 
-    return (
-        gr.update(visible=True),
-        meta_md,
-        params_md,
-        srt_text or "_(no transcript)_",
-        audio_path,
-        _dl("transcript.txt"),
-        _dl("transcript.srt"),
-        _dl("transcript.vtt"),
-        _dl("transcript.json"),
+    # ── SRT transcript ──
+    import html as html_mod
+    srt_escaped = html_mod.escape(srt_text) if srt_text else "<em style='color:#9ca3af'>No transcript available</em>"
+
+    # ── Header with inline download buttons ──
+    header = f"""
+    <div style='display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;'>
+      <h3 style='margin:0'>🔍 Quick View</h3>
+      <div>{dl_bar}</div>
+    </div>
+    """
+
+    # ── Card style ──
+    card = (
+        'style="background:var(--background-fill-secondary,#f9fafb);'
+        'border:1px solid var(--border-color-primary,#e5e7eb);border-radius:10px;padding:16px;margin-bottom:16px"'
     )
+
+    body = f"""
+    <div style="width:100%">
+      <!-- Metadata -->
+      <div {card}>
+        <h4 style="margin:0 0 12px;font-size:1.05em;color:var(--body-text-color, #111827)">📋 Job Details</h4>
+        <div style="display:flex; flex-direction:column; gap:2px;">{meta_rows}</div>
+        <details style="margin-top:14px">
+          <summary style="cursor:pointer;font-weight:500;font-size:0.9em;color:var(--body-text-color-subdued, #6b7280)">⚙️ Parameters used</summary>
+          <div style="margin-top:8px">{settings_items}</div>
+        </details>
+      </div>
+
+      <!-- Transcript -->
+      <div {card}>
+        <h4 style="margin:0 0 12px;font-size:1.05em;color:var(--body-text-color, #111827)">📝 Transcript (SRT)</h4>
+        <div style="max-height:350px;overflow-y:auto;background:var(--background-fill-primary,#fff);
+                    border:1px solid var(--border-color-primary,#e5e7eb);border-radius:6px;
+                    padding:16px;white-space:pre-wrap;font-family:'Fira Code',monospace;
+                    font-size:0.85em;line-height:1.7;color:var(--body-text-color, #374151)">{srt_escaped}</div>
+      </div>
+    </div>
+    """
+
+    return header, gr.update(value=audio_path, visible=bool(audio_path)), body
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -421,26 +472,33 @@ def build_ui() -> gr.Blocks:
                     min_speakers, max_speakers, batch_size,
                 ]
                 start_event = start_btn.click(
-                    fn=lambda: gr.update(visible=True),
-                    inputs=[], outputs=[status_container],
+                    fn=lambda: (gr.update(visible=True), gr.update(interactive=False)),
+                    inputs=[], outputs=[status_container, start_btn],
+                    show_progress="hidden",
                 ).then(
                     fn=start_processing,
                     inputs=all_inputs,
                     outputs=[status_display, results_container, json_output, srt_output, audio_output],
+                    show_progress="hidden",
+                ).then(
+                    fn=lambda: gr.update(interactive=True),
+                    inputs=[], outputs=[start_btn],
+                    show_progress="hidden",
                 )
                 cancel_btn.click(
                     fn=cancel_processing,
                     inputs=[], outputs=[status_display],
                     cancels=[start_event],
+                    show_progress="hidden",
                 )
 
             # ── Tab 2: History ─────────────────────────────────────────────
             with gr.TabItem("History (Jobs)") as history_tab:
                 with gr.Row(equal_height=True):
                     with gr.Column(scale=9):
-                        gr.Markdown("### Job History")
+                        gr.Markdown("### 📂 Job History")
                     with gr.Column(scale=1, min_width=100):
-                        refresh_btn = gr.Button("🔄 Refresh", size="sm", min_width=100)
+                        refresh_btn = gr.Button("Refresh", size="sm", min_width=100)
 
                 history_table = gr.Dataframe(
                     headers=HISTORY_HEADERS,
@@ -449,45 +507,48 @@ def build_ui() -> gr.Blocks:
                     row_count=(5, "dynamic"),
                 )
 
-                quick_view = gr.Column(visible=False)
-                with quick_view:
-                    gr.Markdown("---")
-                    with gr.Row(equal_height=True):
-                        with gr.Column(scale=5):
-                            gr.Markdown("### Quick View")
-                        with gr.Column(scale=2, min_width=200):
-                            with gr.Row():
-                                btn_dl_txt  = gr.DownloadButton("TXT",  visible=False, size="sm", min_width=50)
-                                btn_dl_srt  = gr.DownloadButton("SRT",  visible=False, size="sm", min_width=50)
-                                btn_dl_vtt  = gr.DownloadButton("VTT",  visible=False, size="sm", min_width=50)
-                                btn_dl_json = gr.DownloadButton("JSON", visible=False, size="sm", min_width=50)
-                    with gr.Column():
-                        metadata_view = gr.Markdown("Select a row to view details.")
-                        with gr.Accordion("⚙️ Parameters used", open=False):
-                            params_view = gr.Markdown("")
-                    with gr.Group():
-                        detail_audio = gr.Audio(label="Processed Audio", type="filepath", interactive=False)
-                        detail_srt   = gr.Textbox(label="Transcript (SRT)", lines=12, max_lines=12, interactive=False)
+                gr.Markdown("---")
 
-                # All outputs for refresh and select
-                _detail_outputs = [
-                    quick_view, metadata_view, params_view,
-                    detail_srt, detail_audio,
-                    btn_dl_txt, btn_dl_srt, btn_dl_vtt, btn_dl_json,
-                ]
-                _refresh_outputs = [history_table] + _detail_outputs
-
-                refresh_btn.click(
-                    fn=refresh_history,
-                    inputs=[], outputs=_refresh_outputs,
+                _empty_header = (
+                    "<div style='display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px;'>"
+                    "<h3 style='margin:0'>🔍 Quick View</h3>"
+                    "</div>"
                 )
+                detail_header = gr.HTML(_empty_header)
+                detail_audio = gr.Audio(
+                    label="🔊 Processed Audio", type="filepath",
+                    interactive=False, visible=False,
+                )
+                detail_body = gr.HTML(
+                    "<em style='color:var(--body-text-color-subdued, #9ca3af)'>👆 Select a row from the table above to view details.</em>"
+                )
+
                 history_table.select(
                     fn=view_job_details,
-                    inputs=[], outputs=_detail_outputs,
+                    inputs=[], outputs=[detail_header, detail_audio, detail_body],
+                )
+
+                def _refresh_table_only():
+                    """Refresh only the table — never touch detail outputs."""
+                    jobs = list_all_jobs()
+                    return [
+                        [
+                            j.get("audio_filename", "—"),
+                            j.get("model_used", "—"),
+                            _status_badge(j.get("status", "unknown")),
+                            j.get("audio_duration", "—"),
+                            j.get("created_at", "—"),
+                        ]
+                        for j in jobs
+                    ]
+
+                refresh_btn.click(
+                    fn=_refresh_table_only,
+                    inputs=[], outputs=[history_table],
                 )
                 history_tab.select(
-                    fn=refresh_history,
-                    inputs=[], outputs=_refresh_outputs,
+                    fn=_refresh_table_only,
+                    inputs=[], outputs=[history_table],
                 )
 
             # ── Tab 3: AI Summarizer ───────────────────────────────────────

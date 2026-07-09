@@ -194,6 +194,7 @@ def run_pipeline(
     file_path: str,
     settings: PipelineSettings | None = None,
     owner: str = "system",
+    source_url: str = "",
 ) -> None:
     """Run the full ASR pipeline with state updates and metadata tracking.
 
@@ -259,6 +260,7 @@ def run_pipeline(
             created_at=started_time,
             started_at=started_time,
             owner=owner,
+            source_url=source_url,
             settings=asdict(settings),
         )
 
@@ -411,6 +413,7 @@ def start_pipeline_thread(
     file_path: str,
     settings: PipelineSettings | None = None,
     owner: str = "system",
+    source_url: str = "",
 ) -> None:
     """Launch run_pipeline in a daemon background thread."""
     import threading
@@ -421,6 +424,7 @@ def start_pipeline_thread(
             "file_path": file_path,
             "settings": settings,
             "owner": owner,
+            "source_url": source_url,
         },
         daemon=True,
     )
