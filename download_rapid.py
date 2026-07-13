@@ -6,7 +6,11 @@ import requests
 import tempfile
 import re
 import time
+import os
 from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
 
 def extract_video_id(url: str) -> str:
     """ดึงรหัส Video ID จากลิงก์ YouTube"""
@@ -30,8 +34,11 @@ def download_audio(youtube_url: str, output_path: str):
     print(f"  Video ID : {video_id}")
     print(f"{'─' * 60}")
 
-    # 🚨 อย่าลืมเอา API Key ของคุณมาใส่ตรงนี้นะครับ! 🚨
-    RAPIDAPI_KEY = "9b77f1d1e3msh91a0f248568b595p11160cjsn4d6cc582662c"
+    # 🔑 API Key จาก .env (ตั้งค่า RAPIDAPI_KEY ในไฟล์ .env)
+    RAPIDAPI_KEY = os.environ.get("RAPIDAPI_KEY")
+    if not RAPIDAPI_KEY:
+        print("❌ Error: ไม่พบ RAPIDAPI_KEY — กรุณาตั้งค่าในไฟล์ .env")
+        sys.exit(1)
     RAPIDAPI_HOST = "youtube-mp4-mp3-downloader.p.rapidapi.com"
 
     headers = {

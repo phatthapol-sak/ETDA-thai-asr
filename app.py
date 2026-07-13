@@ -149,7 +149,23 @@ def start_processing(
                 yield _err("Download completed but could not determine output path.")
                 return
         except subprocess.CalledProcessError as e:
-            yield _err(f"RapidAPI download failed:\n{e.stderr[:500]}")
+            # พิมพ์ error ลงใน terminal เพื่อให้ debug ได้ง่าย
+            print("\n--- RapidAPI Download Failed ---", file=sys.stderr)
+            print("STDOUT:\n" + e.stdout, file=sys.stderr)
+            print("STDERR:\n" + e.stderr, file=sys.stderr)
+            print("--------------------------------\n", file=sys.stderr)
+            
+            # ดึงข้อความจาก stdout หรือ stderr เพื่อไปแสดงใน UI
+            err_msg = e.stderr.strip()
+            if not err_msg:
+                err_msg = e.stdout.strip()
+            
+            # ถ้ามี traceback ยาวๆ เอาบรรทัดท้ายๆ มาแสดงใน UI จะได้เห็นว่า error อะไร
+            err_lines = err_msg.splitlines()
+            if len(err_lines) > 10:
+                err_msg = "(truncated)...\n" + "\n".join(err_lines[-10:])
+                
+            yield _err(f"RapidAPI download failed:\n{err_msg}")
             return
         except Exception as e:
             yield _err(f"Download error: {e}")
