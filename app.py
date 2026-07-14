@@ -629,6 +629,7 @@ if __name__ == "__main__":
         server_port=7860,
         share=True,
         show_error=True,
+        allowed_paths=["/workspace/ETDA-thai-asr-pipeline/output"],
         theme=gr.themes.Monochrome(
             font=[gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"],
             font_mono=[gr.themes.GoogleFont("Fira Code"), "ui-monospace", "Consolas", "monospace"],

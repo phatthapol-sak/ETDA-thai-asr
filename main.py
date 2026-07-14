@@ -578,6 +578,9 @@ def transcribe_segments(
             generate_kwargs={
                 "language": "th",
                 "task": "transcribe",
+                "condition_on_previous_text": False,
+                "no_repeat_ngram_size": 3,
+                "repetition_penalty": 1.1,
             },
             return_timestamps=True,
             batch_size=batch_size,
