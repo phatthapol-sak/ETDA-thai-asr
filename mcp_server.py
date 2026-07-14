@@ -329,7 +329,7 @@ def check_status() -> str:
     msg = state.get("progress_message", "")
     pct = state.get("progress_pct", 0)
     error = state.get("error", "")
-    output_dir = state.get("output_dir", "")
+    run_dir = state.get("run_dir", "")
 
     lines = [
         f"Status   : {status}",
@@ -339,9 +339,19 @@ def check_status() -> str:
     ]
     if error:
         lines.append(f"Error    : {error}")
-    if output_dir:
-        run_id = Path(output_dir).name
+    if run_dir:
+        run_id = Path(run_dir).name
         lines.append(f"Run ID   : {run_id}")
+        
+        # If completed, provide clickable links for all outputs
+        if status == "completed":
+            rpath = Path(run_dir)
+            lines.append("\n=== Download Links ===")
+            lines.append(f"JSON : [transcript.json](file://{rpath / 'transcript.json'})")
+            lines.append(f"SRT  : [transcript.srt](file://{rpath / 'transcript.srt'})")
+            lines.append(f"VTT  : [transcript.vtt](file://{rpath / 'transcript.vtt'})")
+            lines.append(f"TXT  : [transcript.txt](file://{rpath / 'transcript.txt'})")
+            
     return "\n".join(lines)
 
 
