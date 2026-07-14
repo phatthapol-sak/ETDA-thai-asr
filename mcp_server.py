@@ -37,6 +37,7 @@ from mcp.server.fastmcp import FastMCP
 from job_state import (
     read_state,
     set_canceled,
+    set_started,
     reset_state,
     list_runs,
 )
@@ -130,6 +131,8 @@ def upload_audio(
     if current.get("status") == "processing":
         return ("A job is already running. "
                 "Use cancel_job first, or wait for it to finish.")
+                
+    set_started("Uploading audio...")
 
     # Decode and save the file
     ensure_dirs()
@@ -194,6 +197,8 @@ def start_transcription(
         return ("A job is already running. "
                 "Use cancel_job first, or wait for it to finish.")
 
+    set_started("Starting transcription...")
+
     if not Path(file_path).is_file():
         return f"Error: File not found: {file_path}"
 
@@ -247,6 +252,8 @@ def transcribe_youtube(
     url = (youtube_url or "").strip()
     if not url:
         return "Error: youtube_url is required."
+
+    set_started("Downloading from YouTube...")
 
     # Validate YouTube URL
     from download_rapid import extract_video_id
