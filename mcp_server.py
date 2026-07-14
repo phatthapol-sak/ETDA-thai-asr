@@ -2,15 +2,16 @@
 """MCP Server for Thai ASR Pipeline.
 
 Provides tools for AI agents to:
-  - upload_audio      : Upload a clip (base64 encoded) and start transcription
+  - upload_audio       : Upload a clip (base64 encoded) and start transcription
   - start_transcription: Start transcription from a local file path
-  - check_status      : Check current job progress in real-time
-  - cancel_job        : Cancel a running job gracefully
-  - list_history      : List all past transcription runs with metadata
-  - get_run_details   : Get full details of a specific run (transcript, metadata)
-  - get_transcript    : Get the transcript text of a completed run
-  - summarize_run     : Generate AI summary artifacts from a completed run
-  - get_summary_files : List generated summary files for a run
+  - transcribe_youtube : Download audio from YouTube URL and start transcription
+  - check_status       : Check current job progress in real-time
+  - cancel_job         : Cancel a running job gracefully
+  - list_history       : List all past transcription runs with metadata
+  - get_run_details    : Get full details of a specific run (transcript, metadata)
+  - get_transcript     : Get the transcript text of a completed run
+  - summarize_run      : Generate AI summary artifacts from a completed run
+  - get_summary_files  : List generated summary files for a run
 
 Run:
     python mcp_server.py
@@ -209,6 +210,101 @@ def start_transcription(
 
     return ("Job started in the background. "
             "Use check_status to monitor progress.")
+
+
+@mcp.tool()
+def transcribe_youtube(
+    youtube_url: str,
+    batch_size: int = 1,
+    skip_preprocess: bool = False,
+    prop_decrease: float = 0.6,
+    stationary_noise: bool = True,
+    min_speakers: int = 0,
+    max_speakers: int = 0,
+) -> str:
+    """Download audio from a YouTube URL and start transcription.
+
+    Downloads the audio via RapidAPI, converts to WAV, then runs the full
+    ASR pipeline (preprocessing → diarization → transcription → output).
+
+    Args:
+        youtube_url  : YouTube video URL (e.g. 'https://www.youtube.com/watch?v=XXXXXXXXXXX').
+        batch_size   : ASR batch size (default: 1).
+        skip_preprocess: Skip dereverberation & noise reduction.
+        prop_decrease: Noise reduction strength 0.1-1.0 (default: 0.6).
+        stationary_noise: True for constant noise (fan/AC), False for variable.
+        min_speakers : Minimum expected speakers (0 = auto-detect).
+        max_speakers : Maximum expected speakers (0 = auto-detect).
+
+    Returns:
+        Status message. Use check_status to monitor progress.
+    """
+    current = read_state()
+    if current.get("status") == "processing":
+        return ("A job is already running. "
+                "Use cancel_job first, or wait for it to finish.")
+
+    url = (youtube_url or "").strip()
+    if not url:
+        return "Error: youtube_url is required."
+
+    # Validate YouTube URL
+    from download_rapid import extract_video_id
+    vid = extract_video_id(url)
+    if not vid:
+        return "Error: Invalid YouTube URL — could not extract video ID."
+
+    # Download audio via RapidAPI subprocess
+    ensure_dirs()
+    try:
+        result = subprocess.run(
+            [sys.executable, "download_rapid.py", url, "-o", str(UPLOADS_DIR)],
+            capture_output=True, text=True, check=True,
+        )
+    except subprocess.CalledProcessError as e:
+        err_msg = (e.stderr or e.stdout or "").strip()
+        err_lines = err_msg.splitlines()
+        if len(err_lines) > 10:
+            err_msg = "(truncated)...\n" + "\n".join(err_lines[-10:])
+        return f"Error: YouTube download failed:\n{err_msg}"
+    except Exception as e:
+        return f"Error: YouTube download failed: {e}"
+
+    # Parse FINAL_PATH from subprocess stdout
+    stable_path = next(
+        (ln.split("FINAL_PATH:")[1].strip()
+         for ln in result.stdout.splitlines()
+         if ln.startswith("FINAL_PATH:")),
+        None,
+    )
+    if not stable_path:
+        return ("Error: Download completed but could not determine output path.\n"
+                f"Subprocess stdout:\n{result.stdout[-500:] if result.stdout else '(empty)'}")
+
+    # Start pipeline
+    settings = PipelineSettings(
+        batch_size=batch_size,
+        skip_preprocess=skip_preprocess,
+        prop_decrease=prop_decrease,
+        stationary_noise=stationary_noise,
+        min_speakers=min_speakers if min_speakers > 0 else None,
+        max_speakers=max_speakers if max_speakers > 0 else None,
+    )
+
+    start_pipeline_thread(
+        file_path=stable_path,
+        settings=settings,
+        owner="mcp",
+        source_url=url,
+    )
+
+    return (
+        f"YouTube audio downloaded successfully.\n"
+        f"Video ID: {vid}\n"
+        f"Saved to: {stable_path}\n"
+        "Transcription started in the background.\n"
+        "Use check_status to monitor progress."
+    )
 
 
 @mcp.tool()
@@ -547,13 +643,14 @@ if __name__ == "__main__":
     reset_state()
     print("🚀 MCP Server starting on http://0.0.0.0:8000/sse")
     print("\nAvailable tools:")
-    print("  • upload_audio       — Upload base64 encoded audio/video file")
+    print("  • upload_audio        — Upload base64 encoded audio/video file")
     print("  • start_transcription — Start from local file path")
-    print("  • check_status       — Monitor job progress")
-    print("  • cancel_job         — Stop running job")
-    print("  • list_history       — View all past runs")
-    print("  • get_run_details    — Full details + file list of a run")
-    print("  • get_transcript     — Read transcript (srt/txt/json)")
-    print("  • summarize_run      — Generate AI summary documents")
-    print("  • get_summary_files  — List generated summary files\n")
+    print("  • transcribe_youtube  — Download from YouTube URL & transcribe")
+    print("  • check_status        — Monitor job progress")
+    print("  • cancel_job          — Stop running job")
+    print("  • list_history        — View all past runs")
+    print("  • get_run_details     — Full details + file list of a run")
+    print("  • get_transcript      — Read transcript (srt/txt/json)")
+    print("  • summarize_run       — Generate AI summary documents")
+    print("  • get_summary_files   — List generated summary files\n")
     mcp.run(transport="sse")

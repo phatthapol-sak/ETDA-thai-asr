@@ -56,6 +56,35 @@ def _patched_torch_load(*args, **kwargs):
 torch.load = _patched_torch_load
 
 # ---------------------------------------------------------------------------
+# Torchaudio 2.11+ Compatibility Patch for pyannote.audio
+# ---------------------------------------------------------------------------
+# torchaudio 2.11+ removed AudioMetaData, info, and list_audio_backends.
+import torchaudio
+if not hasattr(torchaudio, 'AudioMetaData'):
+    import soundfile as sf
+    class AudioMetaData:
+        def __init__(self, sample_rate, num_frames, num_channels, bits_per_sample, encoding):
+            self.sample_rate = sample_rate
+            self.num_frames = num_frames
+            self.num_channels = num_channels
+            self.bits_per_sample = bits_per_sample
+            self.encoding = encoding
+    torchaudio.AudioMetaData = AudioMetaData
+    
+    def _patched_info(filepath, *args, **kwargs):
+        info = sf.info(filepath)
+        return AudioMetaData(
+            sample_rate=info.samplerate,
+            num_frames=info.frames,
+            num_channels=info.channels,
+            bits_per_sample=16,
+            encoding=info.subtype
+        )
+    torchaudio.info = _patched_info
+if not hasattr(torchaudio, 'list_audio_backends'):
+    torchaudio.list_audio_backends = lambda: ["soundfile"]
+
+# ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
 logging.basicConfig(
@@ -768,6 +797,8 @@ def main() -> None:
     print("=" * 60)
     t_phase = time.time()
 
+    json_path = output_dir / "transcript.json"
+    srt_path = output_dir / "transcript.srt"
     save_json(results, json_path)
     save_srt(results, srt_path)
     save_vtt(results, output_dir / "transcript.vtt")

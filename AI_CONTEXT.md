@@ -29,7 +29,7 @@
 | Component | Technology | Version/Detail |
 |-----------|-----------|----------------|
 | Language | Python | 3.10+ |
-| GPU | NVIDIA CUDA | 12.x (ออกแบบสำหรับ RTX 4090) |
+| GPU | NVIDIA CUDA | 12.x (รองรับ RTX 30/40/50 series รวมถึง Blackwell) |
 | Diarization | pyannote.audio | 3.3.2 (⚠️ ห้ามใช้ 4.x — VRAM >9.5GB) |
 | ASR Model | nectec/Pathumma-whisper-th-large-v3 | Whisper Thai via HF Transformers |
 | Audio Processing | librosa, noisereduce, nara-wpe, pydub | Resample, denoise, dereverberate |
@@ -202,12 +202,13 @@ class PipelineSettings:
 
 **หน้าที่:** MCP (Model Context Protocol) Server ให้ AI Agent ควบคุม pipeline ผ่าน SSE ที่ port 8000
 
-**MCP Tools (9 tools):**
+**MCP Tools (10 tools):**
 
 | Tool | หน้าที่ |
 |------|---------|
 | `upload_audio(file_name, file_base64, ...)` | รับไฟล์ base64 → save → start pipeline |
 | `start_transcription(file_path, ...)` | เริ่ม pipeline จาก local file path |
+| `transcribe_youtube(youtube_url, ...)` | ดาวน์โหลดเสียงจาก YouTube URL → แปลงเป็น WAV → start pipeline |
 | `check_status()` | เช็คสถานะ: status, phase, progress, error |
 | `cancel_job()` | ยกเลิก job ที่กำลังรัน |
 | `list_history(limit=20)` | แสดงรายการ jobs ทั้งหมด |
@@ -374,7 +375,8 @@ job_state.py ← (imported by) ← app.py, mcp_server.py, pipeline_runner.py
 python -m venv .venv && source .venv/bin/activate
 
 # 2. ติดตั้ง PyTorch + CUDA (ต้องก่อน requirements.txt)
-pip install torch==2.4.1 torchaudio==2.4.1 --index-url https://download.pytorch.org/whl/cu124
+#    สำหรับ Blackwell/RTX 50 series ใช้ cu128, สำหรับ RTX 30/40 ใช้ cu124 ก็ได้
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 
 # 3. ติดตั้ง dependencies
 pip install -r requirements.txt
@@ -480,7 +482,7 @@ python download_rapid.py "https://youtube.com/watch?v=XXXXXXXXXXX" -o output.wav
 เชื่อมต่อ MCP Server ที่ `http://localhost:8000/sse` (SSE transport)
 
 **Workflow ทั่วไป:**
-1. `upload_audio` หรือ `start_transcription` → เริ่ม pipeline
+1. `upload_audio` หรือ `start_transcription` หรือ `transcribe_youtube` → เริ่ม pipeline
 2. `check_status` → poll จนเสร็จ
 3. `get_transcript(format="srt")` → อ่าน transcript
 4. `summarize_run(tasks=["executive_summary", "action_items"])` → สร้างสรุป

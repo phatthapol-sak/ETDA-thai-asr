@@ -28,7 +28,7 @@ End-to-end pipeline that takes a raw audio file and produces a **speaker-attribu
 | **4 – Output** | Structured transcript | JSON + SRT |
 | **5 – Summarizer** | Modular, task-selective artifact generation | OpenAI GPT (`gpt-4o-mini`) |
 
-Optimised for **NVIDIA RTX 4090** (24 GB VRAM, CUDA 12.x, bfloat16).
+Optimised for **NVIDIA GPUs** with CUDA support (RTX 30/40/50 series, CUDA 12.x, bfloat16).
 
 ---
 
@@ -77,7 +77,7 @@ Optimised for **NVIDIA RTX 4090** (24 GB VRAM, CUDA 12.x, bfloat16).
 | Requirement | Notes |
 |-------------|-------|
 | **Python** | 3.10 or 3.11 recommended |
-| **CUDA** | 12.x with matching driver (RTX 30/40 series) |
+| **CUDA** | 12.x with matching driver (RTX 30/40/50 series) |
 | **FFmpeg** | Required for non-WAV inputs — `apt install ffmpeg` |
 | **Hugging Face token** | For gated pyannote model — <https://huggingface.co/settings/tokens> |
 | **OpenAI API key** | For summarizer.py — <https://platform.openai.com/api-keys> |
@@ -98,8 +98,9 @@ Before first use, visit and accept the terms on Hugging Face:
 python -m venv .venv
 source .venv/bin/activate
 
-# 2. Install PyTorch with CUDA 12.4 support (adjust URL for your CUDA version)
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124
+# 2. Install PyTorch with CUDA 12.8 support (required for Blackwell/RTX 50 series)
+#    For older GPUs (RTX 30/40), cu124 also works: .../whl/cu124
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 
 # 3. Install all other dependencies
 pip install -r requirements.txt
