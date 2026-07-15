@@ -281,6 +281,23 @@ def view_job_details(evt: gr.SelectData):
         _row("Created",         meta.get("created_at", "—"), "📅"),
         _row("Started",         meta.get("started_at", "—"), "▶️"),
         _row("Completed",       meta.get("completed_at", "—"), "✅"),
+    ])
+    
+    # Calculate Total Execution Time
+    created = meta.get("created_at")
+    completed = meta.get("completed_at")
+    if created and completed and created != "—" and completed != "—":
+        try:
+            from datetime import datetime
+            fmt = "%Y-%m-%d %H:%M:%S"
+            t1 = datetime.strptime(created, fmt)
+            t2 = datetime.strptime(completed, fmt)
+            total_seconds = (t2 - t1).total_seconds()
+            meta_rows_list.append(_row("Total time", _fmt_time(total_seconds), "⏳"))
+        except Exception:
+            pass
+            
+    meta_rows_list.extend([
         _row("Transcribe time", _fmt_time(meta.get("transcribe_time", 0)), "⚡"),
         _row("Realtime factor", f"{meta.get('realtime_factor', 0)}x", "📈"),
     ])
