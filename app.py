@@ -285,7 +285,7 @@ def view_job_details(evt: gr.SelectData):
         _row("Name",            meta.get("audio_filename", "—"), "📁"),
     ]
     if meta.get("source_url"):
-        meta_rows_list.append(_row("Link", f"<a href='{meta['source_url']}' target='_blank' style='color:#3b82f6;text-decoration:none;'>{meta['source_url']}</a>", "🔗"))
+        meta_rows_list.append(_row("Link", f"<a href='{meta['source_url']}' target='_blank' style='color:#3b82f6; text-decoration:none; display:inline-block; margin-left:0; padding-left:0;'>{meta['source_url']}</a>", "🔗"))
     
     meta_rows_list.extend([
         _row("Status",          f"<span style='color:{status_color};font-weight:600'>{status_text}</span>", "📊"),
