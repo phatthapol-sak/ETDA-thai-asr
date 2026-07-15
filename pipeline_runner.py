@@ -407,6 +407,14 @@ def run_pipeline(
         if run_dir:
             save_metadata(run_dir, status="error", error=str(e), completed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         traceback.print_exc()
+    finally:
+        # ลบไฟล์ต้นฉบับออกจากโฟลเดอร์ uploads เพื่อประหยัดพื้นที่
+        original_file = Path(file_path).resolve()
+        if UPLOADS_DIR.resolve() in original_file.parents and original_file.is_file():
+            try:
+                original_file.unlink()
+            except Exception:
+                pass
 
 
 def start_pipeline_thread(
