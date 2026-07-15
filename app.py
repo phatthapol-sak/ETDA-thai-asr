@@ -319,7 +319,7 @@ def view_job_details(evt: gr.SelectData):
         ("🎬 VTT", "transcript.vtt", "#06b6d4"),
         ("📋 JSON", "transcript.json", "#10b981"),
     ]:
-        p = run_dir / fname
+        p = (run_dir / fname).resolve()
         if p.is_file():
             dl_links.append(
                 f'<a href="/file={p}" download="{fname}" '
@@ -647,7 +647,7 @@ if __name__ == "__main__":
         server_port=7860,
         share=True,
         show_error=True,
-        allowed_paths=["/workspace/ETDA-thai-asr-pipeline/output"],
+        allowed_paths=[str(RUNS_DIR.resolve()), str(UPLOADS_DIR.resolve())],
         theme=gr.themes.Monochrome(
             font=[gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"],
             font_mono=[gr.themes.GoogleFont("Fira Code"), "ui-monospace", "Consolas", "monospace"],

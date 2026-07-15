@@ -345,12 +345,13 @@ def check_status() -> str:
         
         # If completed, provide clickable links for all outputs
         if status == "completed":
-            rpath = Path(run_dir)
-            lines.append("\n=== Download Links ===")
-            lines.append(f"JSON : [transcript.json](file://{rpath / 'transcript.json'})")
-            lines.append(f"SRT  : [transcript.srt](file://{rpath / 'transcript.srt'})")
-            lines.append(f"VTT  : [transcript.vtt](file://{rpath / 'transcript.vtt'})")
-            lines.append(f"TXT  : [transcript.txt](file://{rpath / 'transcript.txt'})")
+            rpath = Path(run_dir).resolve()
+            lines.append("\n=== Output Files ===")
+            lines.append(f"JSON : {rpath / 'transcript.json'}")
+            lines.append(f"SRT  : {rpath / 'transcript.srt'}")
+            lines.append(f"VTT  : {rpath / 'transcript.vtt'}")
+            lines.append(f"TXT  : {rpath / 'transcript.txt'}")
+            lines.append("\n*Note: Use the 'get_transcript' tool with the Run ID to read these files directly in the chat.*")
             
     return "\n".join(lines)
 
