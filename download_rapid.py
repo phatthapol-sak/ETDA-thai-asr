@@ -46,6 +46,16 @@ def download_audio(youtube_url: str, output_path: str):
         "x-rapidapi-host": RAPIDAPI_HOST
     }
 
+    # Fetch original title via YouTube OEmbed to prevent English translation
+    video_title = "Unknown_Title"
+    try:
+        oembed_url = f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
+        oembed_res = requests.get(oembed_url, timeout=10)
+        if oembed_res.status_code == 200:
+            video_title = oembed_res.json().get("title", "Unknown_Title")
+    except Exception:
+        pass
+
     # ────────────────────────────────────────────────────────────
     # ขั้นตอนที่ 1: ขอ "บัตรคิว (progressId)" และ "ชื่อคลิป (title)"
     # ────────────────────────────────────────────────────────────
@@ -58,8 +68,6 @@ def download_audio(youtube_url: str, output_path: str):
         "addInfo": "false"
     }
 
-    video_title = "Unknown_Title"
-
     try:
         response = requests.get(download_api_url, headers=headers, params=querystring, timeout=20)
         response.raise_for_status()
@@ -70,8 +78,10 @@ def download_audio(youtube_url: str, output_path: str):
             print(f"  ❌ ไม่พบบัตรคิวจาก API Response: {data}")
             sys.exit(1)
             
-        # ดึงชื่อคลิปออกมาจาก JSON
-        video_title = data.get("title", "Unknown_Title")
+        # ใช้ชื่อคลิปจาก RapidAPI เป็นตัวสำรองเท่านั้น
+        api_title = data.get("title")
+        if video_title == "Unknown_Title" and api_title:
+            video_title = api_title
         print(f"  🎬 ชื่อคลิป: {video_title}")
         print(f"  ✅ ได้รับบัตรคิวแล้ว (ID: {progress_id})")
         
