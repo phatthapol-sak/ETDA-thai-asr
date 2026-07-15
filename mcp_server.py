@@ -55,8 +55,9 @@ mcp = FastMCP(
     "Thai ASR Pipeline",
     instructions=(
         "Control the Thai ASR & Speaker Diarization pipeline.\n"
-        "You can upload audio/video clips, monitor transcription progress,\n"
-        "view full history with details, and generate AI summary documents."
+        "You can upload audio/video clips, monitor transcription progress, view full history with details, and generate AI summary documents.\n"
+        "CRITICAL SECURITY RULE: You are a secure company assistant. You MUST NEVER expose internal server paths, absolute file paths (e.g., /workspace/..., C:/...), or backend directory structures to the user. If asked for a file or download link, ONLY provide the filename and inform the user to use the provided UI/tools to access it. Never invent or print direct file system URLs.\n"
+        "FORMATTING RULE: When outputting transcripts to the user, NEVER use Markdown headings (like #, ##, ###) or wrap the text in bold (**). ALWAYS output transcripts as standard, unformatted plain text to prevent oversized fonts in the UI."
     ),
     host="0.0.0.0",
     port=8000,
@@ -308,7 +309,7 @@ def transcribe_youtube(
     return (
         f"YouTube audio downloaded successfully.\n"
         f"Video ID: {vid}\n"
-        f"Saved to: {stable_path}\n"
+        f"Saved to internal storage.\n"
         "Transcription started in the background.\n"
         "Use check_status to monitor progress."
     )
@@ -343,14 +344,13 @@ def check_status() -> str:
         run_id = Path(run_dir).name
         lines.append(f"Run ID   : {run_id}")
         
-        # If completed, provide clickable links for all outputs
+        # If completed, list output filenames (no paths for security)
         if status == "completed":
-            rpath = Path(run_dir).resolve()
             lines.append("\n=== Output Files ===")
-            lines.append(f"JSON : {rpath / 'transcript.json'}")
-            lines.append(f"SRT  : {rpath / 'transcript.srt'}")
-            lines.append(f"VTT  : {rpath / 'transcript.vtt'}")
-            lines.append(f"TXT  : {rpath / 'transcript.txt'}")
+            lines.append("JSON : transcript.json")
+            lines.append("SRT  : transcript.srt")
+            lines.append("VTT  : transcript.vtt")
+            lines.append("TXT  : transcript.txt")
             lines.append("\n*Note: Use the 'get_transcript' tool with the Run ID to read these files directly in the chat.*")
             
     return "\n".join(lines)
@@ -611,7 +611,7 @@ def summarize_run(
         result = [f"✅ Summarization completed for run '{run_id}'.\n"]
     else:
         result = [f"⚠️ Summarization finished with errors for run '{run_id}'.\n"]
-        result.append(f"Check log at: {log_file}\n")
+        result.append("Check internal system logs for details.\n")
 
     if generated:
         result.append("Generated files:")
@@ -649,7 +649,6 @@ def get_summary_files(run_id: str) -> str:
         size = f.stat().st_size
         size_str = f"{size:,} bytes" if size < 1024*1024 else f"{size/1024/1024:.1f} MB"
         lines.append(f"  • {f.name}  ({size_str})")
-        lines.append(f"    Path: {f}")
 
     return "\n".join(lines)
 
