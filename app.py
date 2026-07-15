@@ -262,7 +262,7 @@ def view_job_details(evt: gr.SelectData):
         return (
             f'<div style="display:flex; padding:6px 0;">'
             f'<div style="width:160px; color:var(--body-text-color-subdued, #6b7280); font-size:0.9em; flex-shrink:0;">{icon} {label}</div>'
-            f'<div style="font-size:0.95em; color:var(--body-text-color, #111827); font-weight:500;">{value}</div>'
+            f'<div style="font-size:0.95em; color:var(--body-text-color, #111827); font-weight:500; word-break: break-word;">{value}</div>'
             f'</div>'
         )
 
@@ -519,6 +519,7 @@ def build_ui() -> gr.Blocks:
                 history_table = gr.Dataframe(
                     headers=HISTORY_HEADERS,
                     datatype=["str"] * len(HISTORY_HEADERS),
+                    column_widths=["35%", "25%", "15%", "10%", "15%"],
                     interactive=False, wrap=True,
                     row_count=(5, "dynamic"),
                 )
