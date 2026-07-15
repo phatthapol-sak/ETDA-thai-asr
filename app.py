@@ -537,7 +537,7 @@ def build_ui() -> gr.Blocks:
                     headers=HISTORY_HEADERS,
                     datatype=["str"] * len(HISTORY_HEADERS),
                     column_widths=["35%", "25%", "15%", "10%", "15%"],
-                    interactive=False, wrap=True,
+                    interactive=False, wrap=False,
                     row_count=(5, "dynamic"),
                 )
 
