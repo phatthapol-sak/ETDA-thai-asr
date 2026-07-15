@@ -638,8 +638,7 @@ if __name__ == "__main__":
     demo.launch(
         server_name="0.0.0.0",
         server_port=7860,
-        share=False,
-        auth=("admin", "Admin@123"),
+        share=True,
         show_error=True,
         allowed_paths=[str(RUNS_DIR.resolve()), str(UPLOADS_DIR.resolve())],
         theme=gr.themes.Monochrome(
