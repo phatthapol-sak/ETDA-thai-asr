@@ -318,21 +318,27 @@ def view_job_details(evt: gr.SelectData):
 
     # ── Download links ──
     dl_links = []
-    for label, fname, color in [
-        ("📄 TXT", "transcript.txt", "#3b82f6"),
-        ("📝 SRT", "transcript.srt", "#8b5cf6"),
-        ("🎬 VTT", "transcript.vtt", "#06b6d4"),
-        ("📋 JSON", "transcript.json", "#10b981"),
+    import base64
+    for label, fname, color, mime in [
+        ("📄 TXT", "transcript.txt", "#3b82f6", "text/plain"),
+        ("📝 SRT", "transcript.srt", "#8b5cf6", "text/plain"),
+        ("🎬 VTT", "transcript.vtt", "#06b6d4", "text/plain"),
+        ("📋 JSON", "transcript.json", "#10b981", "application/json"),
     ]:
         p = (run_dir / fname).resolve()
         if p.is_file():
-            dl_links.append(
-                f'<a href="/file={p}" download="{fname}" '
-                f'style="display:inline-flex;align-items:center;gap:4px;padding:6px 14px;margin:3px;'
-                f'background:{color};color:#fff;border-radius:6px;text-decoration:none;'
-                f'font-size:0.82em;font-weight:500;transition:opacity 0.2s" '
-                f'onmouseover="this.style.opacity=0.85" onmouseout="this.style.opacity=1">{label}</a>'
-            )
+            try:
+                b64 = base64.b64encode(p.read_bytes()).decode('utf-8')
+                href = f"data:{mime};base64,{b64}"
+                dl_links.append(
+                    f'<a href="{href}" download="{fname}" '
+                    f'style="display:inline-flex;align-items:center;gap:4px;padding:6px 14px;margin:3px;'
+                    f'background:{color};color:#fff;border-radius:6px;text-decoration:none;'
+                    f'font-size:0.82em;font-weight:500;transition:opacity 0.2s" '
+                    f'onmouseover="this.style.opacity=0.85" onmouseout="this.style.opacity=1">{label}</a>'
+                )
+            except Exception:
+                pass
     dl_bar = "".join(dl_links) if dl_links else ""
 
     # ── SRT transcript ──
