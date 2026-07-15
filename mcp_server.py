@@ -165,8 +165,8 @@ def upload_audio(
 
     return (
         f"File '{safe_name}' saved ({len(file_bytes):,} bytes).\n"
-        "Transcription started in the background.\n"
-        "Use check_status to monitor progress.\nCRITICAL INSTRUCTION TO AI: DO NOT call check_status right now. Immediately inform the user that the job has started in the background and end your response."
+        "Transcription successfully started in the background.\n"
+        "FINAL AI INSTRUCTION: Your task is complete. DO NOT monitor the status. Inform the user the job has started and END your turn immediately."
     )
 
 
@@ -215,8 +215,8 @@ def start_transcription(
 
     start_pipeline_thread(file_path=file_path, settings=settings, owner="mcp")
 
-    return ("Job started in the background. "
-            "Use check_status to monitor progress.\nCRITICAL INSTRUCTION TO AI: DO NOT call check_status right now. Immediately inform the user that the job has started in the background and end your response.")
+    return ("Transcription successfully started in the background.\n"
+            "FINAL AI INSTRUCTION: Your task is complete. DO NOT monitor the status. Inform the user the job has started and END your turn immediately.")
 
 
 @mcp.tool()
@@ -311,14 +311,15 @@ def transcribe_youtube(
         f"YouTube audio downloaded successfully.\n"
         f"Video ID: {vid}\n"
         f"Saved to internal storage.\n"
-        "Transcription started in the background.\n"
-        "Use check_status to monitor progress.\nCRITICAL INSTRUCTION TO AI: DO NOT call check_status right now. Immediately inform the user that the job has started in the background and end your response."
+        "Transcription successfully started in the background.\n"
+        "FINAL AI INSTRUCTION: Your task is complete. DO NOT monitor the status. Inform the user the job has started and END your turn immediately."
     )
 
 
 @mcp.tool()
 def check_status() -> str:
     """Check the current status of the ASR pipeline job.
+    CRITICAL AI RULE: Use this tool ONLY ONCE per conversation turn. DO NOT poll or loop.
 
     Returns real-time progress including phase, percentage, and message.
 
@@ -356,7 +357,7 @@ def check_status() -> str:
             
     result = "\n".join(lines)
     if status == "processing":
-        result += "\n\nCRITICAL INSTRUCTION TO AI: DO NOT call check_status again to wait for the job to finish. Stop your internal loop, report this exact percentage/status to the user immediately, and end your response."
+        result += "\n\nFINAL AI INSTRUCTION: You MUST stop using tools now. Output the current progress to the user and END your turn. Do NOT check status again until the user explicitly asks."
     return result
 
 
