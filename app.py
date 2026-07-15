@@ -237,7 +237,7 @@ def view_job_details(evt: gr.SelectData):
         "<h3 style='margin:0'>🔍 Quick View</h3>"
         "</div>"
     )
-    _empty = (_empty_header, gr.update(visible=False), gr.update(visible=False), "<em style='color:var(--body-text-color-subdued, #9ca3af)'>👆 Select a row from the table above to view details.</em>")
+    _empty = (_empty_header, gr.update(visible=False), "<em style='color:var(--body-text-color-subdued, #9ca3af)'>👆 Select a row from the table above to view details.</em>")
     if evt is None or evt.index is None:
         return _empty
 
@@ -252,7 +252,7 @@ def view_job_details(evt: gr.SelectData):
 
     if not run_dir.is_dir():
         gr.Warning(f"Run directory not found: {jid}")
-        return _empty_header, gr.update(visible=False), gr.update(visible=False), f"<em style='color:var(--error-text-color, #ef4444)'>Run directory not found: {jid}</em>"
+        return _empty_header, gr.update(visible=False), f"<em style='color:var(--error-text-color, #ef4444)'>Run directory not found: {jid}</em>"
 
     meta = load_metadata(run_dir)
     _, srt_text, audio_path = _load_results(str(run_dir))
@@ -317,11 +317,23 @@ def view_job_details(evt: gr.SelectData):
         settings_items = '<div style="padding:6px 0;"><em style="color:var(--body-text-color-subdued, #9ca3af)">No parameters recorded.</em></div>'
 
     # ── Download links ──
-    valid_files = []
-    for fname in ["transcript.txt", "transcript.srt", "transcript.vtt", "transcript.json"]:
+    dl_links = []
+    for label, fname, color in [
+        ("📄 TXT", "transcript.txt", "#3b82f6"),
+        ("📝 SRT", "transcript.srt", "#8b5cf6"),
+        ("🎬 VTT", "transcript.vtt", "#06b6d4"),
+        ("📋 JSON", "transcript.json", "#10b981"),
+    ]:
         p = (run_dir / fname).resolve()
         if p.is_file():
-            valid_files.append(str(p))
+            dl_links.append(
+                f'<a href="/file={p}" download="{fname}" '
+                f'style="display:inline-flex;align-items:center;gap:4px;padding:6px 14px;margin:3px;'
+                f'background:{color};color:#fff;border-radius:6px;text-decoration:none;'
+                f'font-size:0.82em;font-weight:500;transition:opacity 0.2s" '
+                f'onmouseover="this.style.opacity=0.85" onmouseout="this.style.opacity=1">{label}</a>'
+            )
+    dl_bar = "".join(dl_links) if dl_links else ""
 
     # ── SRT transcript ──
     import html as html_mod
@@ -331,6 +343,7 @@ def view_job_details(evt: gr.SelectData):
     header = f"""
     <div style='display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;'>
       <h3 style='margin:0'>🔍 Quick View</h3>
+      <div>{dl_bar}</div>
     </div>
     """
 
@@ -363,7 +376,7 @@ def view_job_details(evt: gr.SelectData):
     </div>
     """
 
-    return header, gr.update(value=audio_path, visible=bool(audio_path)), gr.update(value=valid_files, visible=bool(valid_files)), body
+    return header, gr.update(value=audio_path, visible=bool(audio_path)), body
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -545,14 +558,13 @@ def build_ui() -> gr.Blocks:
                     label="🔊 Processed Audio", type="filepath",
                     interactive=False, visible=False,
                 )
-                detail_files = gr.File(label="📥 Download Output Files", interactive=False, visible=False)
                 detail_body = gr.HTML(
                     "<em style='color:var(--body-text-color-subdued, #9ca3af)'>👆 Select a row from the table above to view details.</em>"
                 )
 
                 history_table.select(
                     fn=view_job_details,
-                    inputs=[], outputs=[detail_header, detail_audio, detail_files, detail_body],
+                    inputs=[], outputs=[detail_header, detail_audio, detail_body],
                 )
 
                 def _refresh_table_only():
