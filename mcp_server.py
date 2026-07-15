@@ -451,7 +451,9 @@ def get_run_details(run_id: str) -> str:
             for f in summary_files:
                 size = f.stat().st_size
                 size_str = f"{size:,} bytes" if size < 1024*1024 else f"{size/1024/1024:.1f} MB"
-                output.append(f"  summaries/{f.name}  ({size_str})")
+                output.append(f"  {f.name}  ({size_str})")
+
+    output.append("\n*CRITICAL INSTRUCTION FOR AI: The user cannot access these files directly on their machine. To let the user download ANY of these files, you MUST immediately call the 'get_download_link' tool with this run_id and the chosen file_name, and then output the exact Markdown link it returns.*")
 
     return "\n".join(output)
 

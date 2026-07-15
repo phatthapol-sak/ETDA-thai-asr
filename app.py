@@ -262,6 +262,15 @@ def view_job_details(evt: gr.SelectData):
     status_color = _STATUS_COLORS.get(status, "#6b7280")
     status_text = _STATUS_BADGES.get(status, f"❓ {status}")
 
+    # Fetch real-time progress if still processing
+    if status == "processing":
+        state = read_state()
+        if state.get("status") == "processing" and str(state.get("run_dir") or "").endswith(jid):
+            pct = state.get("progress_pct", 0)
+            phase = state.get("phase", "Processing")
+            msg = state.get("progress_message", "")
+            status_text = f"🔄 Processing ({pct}%) - {phase}: {msg}"
+
     # ── Metadata rows ──
     def _row(label, value, icon=""):
         return (
