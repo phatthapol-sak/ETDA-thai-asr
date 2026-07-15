@@ -57,8 +57,8 @@ mcp = FastMCP(
         "Control the Thai ASR & Speaker Diarization pipeline.\n"
         "You can upload audio/video clips, monitor transcription progress, view full history with details, and generate AI summary documents.\n"
         "CRITICAL SECURITY RULE: You are a secure company assistant. You MUST NEVER expose internal server paths, absolute file paths (e.g., /workspace/..., C:/...), or backend directory structures to the user.\n"
-        "FORMATTING RULE: When outputting transcripts to the user, NEVER use Markdown headings (like #, ##, ###) or wrap the text in bold (**). ALWAYS output transcripts as standard, unformatted plain text to prevent oversized fonts in the UI.\n"
-        "DOWNLOAD RULE: If the user wants to download a file (such as a transcript or an AI summary artifact like .docx/.xlsx), you MUST call the 'get_download_link' tool with the correct run_id and file_name. Then, present the exact Markdown link returned by the tool directly to the user so they can click to download it."
+        "FORMATTING RULE: When outputting transcripts to the user, NEVER use Markdown headings (like #, ##, ###) or wrap the text in bold (**). ALWAYS output transcripts as standard, unformatted plain text.\n"
+        "DOWNLOAD RULE: Do NOT generate download links. If the user wants to download a file, instruct them to open the 'History (Jobs)' tab in the Web Dashboard to download files securely."
     ),
     host="0.0.0.0",
     port=8000,
@@ -166,7 +166,7 @@ def upload_audio(
     return (
         f"File '{safe_name}' saved ({len(file_bytes):,} bytes).\n"
         "Transcription started in the background.\n"
-        "Use check_status to monitor progress."
+        "Use check_status to monitor progress.\nCRITICAL INSTRUCTION TO AI: DO NOT call check_status right now. Immediately inform the user that the job has started in the background and end your response."
     )
 
 
@@ -216,7 +216,7 @@ def start_transcription(
     start_pipeline_thread(file_path=file_path, settings=settings, owner="mcp")
 
     return ("Job started in the background. "
-            "Use check_status to monitor progress.")
+            "Use check_status to monitor progress.\nCRITICAL INSTRUCTION TO AI: DO NOT call check_status right now. Immediately inform the user that the job has started in the background and end your response.")
 
 
 @mcp.tool()
@@ -312,7 +312,7 @@ def transcribe_youtube(
         f"Video ID: {vid}\n"
         f"Saved to internal storage.\n"
         "Transcription started in the background.\n"
-        "Use check_status to monitor progress."
+        "Use check_status to monitor progress.\nCRITICAL INSTRUCTION TO AI: DO NOT call check_status right now. Immediately inform the user that the job has started in the background and end your response."
     )
 
 
@@ -354,7 +354,10 @@ def check_status() -> str:
             lines.append("TXT  : transcript.txt")
             lines.append("\n*Note: Use the 'get_transcript' tool with the Run ID to read these files directly in the chat.*")
             
-    return "\n".join(lines)
+    result = "\n".join(lines)
+    if status == "processing":
+        result += "\n\nCRITICAL INSTRUCTION TO AI: DO NOT call check_status again to wait for the job to finish. Stop your internal loop, report this exact percentage/status to the user immediately, and end your response."
+    return result
 
 
 @mcp.tool()
@@ -452,8 +455,6 @@ def get_run_details(run_id: str) -> str:
                 size = f.stat().st_size
                 size_str = f"{size:,} bytes" if size < 1024*1024 else f"{size/1024/1024:.1f} MB"
                 output.append(f"  {f.name}  ({size_str})")
-
-    output.append("\n*CRITICAL INSTRUCTION FOR AI: The user cannot access these files directly on their machine. To let the user download ANY of these files, you MUST immediately call the 'get_download_link' tool with this run_id and the chosen file_name, and then output the exact Markdown link it returns.*")
 
     return "\n".join(output)
 
@@ -654,53 +655,6 @@ def get_summary_files(run_id: str) -> str:
         lines.append(f"  • {f.name}  ({size_str})")
 
     return "\n".join(lines)
-
-
-@mcp.tool()
-def get_download_link(run_id: str, file_name: str) -> str:
-    """Generate a clickable Markdown download link for a specific file in a run.
-
-    Args:
-        run_id   : The Run ID (e.g., 'run_20260701_071800').
-        file_name: The name of the file (e.g., 'transcript.txt', 'executive_summary.docx', 'action_items.xlsx').
-    """
-    import base64
-    
-    run_dir = RUNS_DIR / run_id
-    if not run_dir.is_dir():
-        return f"Error: Run '{run_id}' not found."
-
-    # Check if the file is in the main directory or the summaries subdirectory
-    file_path = run_dir / file_name
-    if not file_path.is_file():
-        file_path = run_dir / "summaries" / file_name
-
-    if not file_path.is_file():
-        return f"Error: File '{file_name}' not found in run '{run_id}' or its summaries."
-
-    # Determine the correct MIME type
-    ext = file_path.suffix.lower()
-    mime_types = {
-        ".txt": "text/plain",
-        ".srt": "text/plain",
-        ".vtt": "text/plain",
-        ".json": "application/json",
-        ".md": "text/markdown",
-        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    }
-    mime = mime_types.get(ext, "application/octet-stream")
-
-    try:
-        # Read file and encode to base64
-        file_bytes = file_path.read_bytes()
-        b64_str = base64.b64encode(file_bytes).decode("utf-8")
-        
-        # Construct the markdown data URI link
-        markdown_link = f"[📥 คลิกที่นี่เพื่อดาวน์โหลด {file_name}](data:{mime};base64,{b64_str})"
-        return markdown_link
-    except Exception as e:
-        return f"Error generating download link: {e}"
 
 
 # ── Entry point ────────────────────────────────────────────────────────────
