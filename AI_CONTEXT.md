@@ -186,6 +186,11 @@ class PipelineSettings:
 
 **Theme:** `gr.themes.Monochrome`, fonts: Inter/Fira Code, max-width: 1300px, `share=True`
 
+**Key Features (UI & Security):**
+- **Single-Job Lock**: ป้องกัน Out-of-Memory (OOM) โดยไม่ให้รันงานซ้อนกัน
+- **Base64 Downloads**: ปุ่มดาวน์โหลดไฟล์ TXT/SRT/VTT/JSON ฝังแบบ Base64 (Data URI) เพื่อแก้ปัญหาสิทธิ์เข้าถึงไฟล์
+- **No Login Required**: เอา Basic Auth ออกเพื่อความสะดวก
+
 **Key Functions:**
 
 | Function | หน้าที่ |
@@ -201,6 +206,10 @@ class PipelineSettings:
 ### 4.4 `mcp_server.py` — MCP Server (560 lines)
 
 **หน้าที่:** MCP (Model Context Protocol) Server ให้ AI Agent ควบคุม pipeline ผ่าน SSE ที่ port 8000
+
+**Security & Formatting Rules:**
+- ซ่อน Absolute Paths จากผลลัพธ์เพื่อป้องกันโครงสร้างเซิร์ฟเวอร์รั่วไหล
+- ป้องกันไม่ให้ LLM ใช้ Markdown (Heading/Bold) ตอนแสดง Transcript
 
 **MCP Tools (10 tools):**
 
@@ -250,9 +259,10 @@ class PipelineSettings:
 
 **ขั้นตอน:**
 1. Extract Video ID จาก URL (regex)
-2. ส่งคำสั่ง download ไป RapidAPI → ได้ `progressId`
-3. Poll สถานะทุก 3 วินาที (max 120 รอบ ≈ 6 นาที) จนได้ `downloadUrl`
-4. ดาวน์โหลด MP3 → FFmpeg แปลงเป็น WAV 16kHz mono → ลบ MP3
+2. ดึงชื่อคลิปต้นฉบับภาษาไทยผ่าน YouTube OEmbed API เพื่อแก้ปัญหา RapidAPI แปลชื่อคลิปเอง
+3. ส่งคำสั่ง download ไป RapidAPI → ได้ `progressId`
+4. Poll สถานะทุก 3 วินาที (max 120 รอบ ≈ 6 นาที) จนได้ `downloadUrl`
+5. ดาวน์โหลด MP3 → FFmpeg แปลงเป็น WAV 16kHz mono → ลบ MP3
 
 **Environment Variable:**
 - `RAPIDAPI_KEY` — อ่านจาก `.env` (ผ่าน `os.environ`)

@@ -150,15 +150,12 @@ python summarizer.py --run-dir output/runs/run_YYYYMMDD_HHMMSS/ --tasks action_i
 
 ### Web UI (Enterprise Mode)
 
-Provides a clean, centralized web form layout with multi-user authentication, history tracking, and restricted job access.
+Provides a clean, centralized web form layout with history tracking, job detail views, and a single-job concurrency lock to prevent OOM errors.
 
 ```bash
 python app.py
 # Opens at http://localhost:7860 with a public gradio.live link
-# Default login credentials:
-# - admin / admin
-# - user1 / pass1
-# - user2 / pass2
+# No login required by default.
 ```
 
 ### MCP Server (for AI agents)
