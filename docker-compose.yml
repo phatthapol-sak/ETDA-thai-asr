@@ -29,6 +29,8 @@ services:
       - ./output:/app/output
     env_file:
       - .env
+    environment:
+      - MODEL_API_URL=http://model-api:8002
     command: ["python", "app.py"]
     depends_on:
       - model-api   # รอให้โมเดลโหลดเสร็จก่อน ค่อยเปิดหน้าเว็บ
@@ -44,6 +46,8 @@ services:
       - ./output:/app/output
     env_file:
       - .env
+    environment:
+      - MODEL_API_URL=http://model-api:8002
     command: ["python", "mcp_server.py"]
     depends_on:
       - model-api   # รอให้โมเดลโหลดเสร็จก่อน ค่อยเปิดให้ Agent เข้ามา
