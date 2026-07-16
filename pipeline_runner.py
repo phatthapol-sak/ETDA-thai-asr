@@ -89,7 +89,17 @@ def _get_audio_duration(file_path: str | Path) -> float:
         info = sf.info(str(file_path))
         return info.duration
     except Exception:
-        return 0.0
+        try:
+            import subprocess
+            result = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries",
+                 "format=duration", "-of",
+                 "default=noprint_wrappers=1:nokey=1", str(file_path)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            )
+            return float(result.stdout)
+        except Exception:
+            return 0.0
 
 
 def _format_duration(seconds: float) -> str:

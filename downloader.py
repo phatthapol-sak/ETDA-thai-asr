@@ -232,7 +232,7 @@ def download_social(url: str, output_path: str):
     ydl_opts = {
         'format': 'bestvideo[vcodec*=h264][ext=mp4]+bestaudio[ext=m4a]/best[vcodec*=h264][ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
         'merge_output_format': 'mp4',
-        'outtmpl': str(out_dir / '%(title)s.%(ext)s'),
+        'outtmpl': str(out_dir / '%(extractor_key)s_%(id)s.%(ext)s'),
         'restrictfilenames': True,
         'noplaylist': True,
         'quiet': False,
@@ -262,16 +262,19 @@ def download_social(url: str, output_path: str):
             raw_title = info_dict.get("title", "")
             desc = info_dict.get("description", "")
             
-            # ถ้าเป็น Facebook หรือ title เป็นพวก 21K_views_... ให้ใช้ description แทน
-            if not raw_title or str(raw_title).strip().lower() in ["", "na", "none", "null"] or "_views_" in str(raw_title) or "_reactions_" in str(raw_title):
-                raw_title = desc
+            # ถ้าเป็น Facebook, TikTok, หรือได้ชื่อปลอม ให้ใช้ description แทนถ้ามี
+            if not raw_title or str(raw_title).strip().lower() in ["", "na", "none", "null"] \
+               or "_views_" in str(raw_title) or "_reactions_" in str(raw_title) \
+               or platform_name.lower() in ["tiktok", "instagram"] \
+               or str(raw_title).endswith("..."):
+                raw_title = desc if desc else raw_title
                 
             if not raw_title or str(raw_title).strip() == "":
                 raw_title = f"{platform_name} Video {info_dict.get('id', '')}".strip()
                 
             raw_title = str(raw_title).strip().split("\n")[0]
-            if len(raw_title) > 80:
-                raw_title = raw_title[:77] + "..."
+            if len(raw_title) > 200:
+                raw_title = raw_title[:197] + "..."
                 
             meta = {
                 "platform": platform_name,
