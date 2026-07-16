@@ -217,14 +217,58 @@ def download_gdrive(url: str, output_path: str):
         print(f"  ❌ Google Drive download failed: {e}. Make sure the link is public.")
         sys.exit(1)
 
+def download_social(url: str, output_path: str):
+    try:
+        import yt_dlp
+    except ImportError:
+        print("❌ Error: ไม่พบไลบรารี yt-dlp กรุณารันคำสั่ง pip install yt-dlp")
+        sys.exit(1)
+
+    out_path = Path(output_path)
+    out_dir = out_path if out_path.is_dir() else out_path.parent
+
+    print(f"  ⬇️ กำลังดาวน์โหลดจากโซเชียลมีเดียด้วย yt-dlp: {url}")
+    
+    ydl_opts = {
+        'format': 'bestaudio/best',
+        'outtmpl': str(out_dir / '%(title)s.%(ext)s'),
+        'restrictfilenames': True,
+        'noplaylist': True,
+        'quiet': False,
+        'postprocessors': [{
+            'key': 'FFmpegExtractAudio',
+            'preferredcodec': 'mp3',
+            'preferredquality': '128',
+        }],
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info_dict = ydl.extract_info(url, download=True)
+            # yt-dlp with FFmpegExtractAudio changes the extension to .mp3
+            filename = ydl.prepare_filename(info_dict)
+            final_path = str(Path(filename).with_suffix('.mp3'))
+            
+            size_mb = Path(final_path).stat().st_size / (1024 * 1024)
+            print(f"FINAL_PATH:{final_path}")
+            platform_name = info_dict.get("extractor_key", "Social Media").title()
+            meta = {
+                "platform": platform_name,
+                "source_url": url,
+                "title": info_dict.get("title", "Unknown_Title")
+            }
+            print(f"META: {json.dumps(meta)}")
+    except Exception as e:
+        print(f"  ❌ Social media download failed: {e}")
+        sys.exit(1)
+
 def route_download(url: str, output_path: str):
     if "youtube.com" in url or "youtu.be" in url:
         download_audio(url, output_path)
     elif "drive.google.com" in url:
         download_gdrive(url, output_path)
-    elif "facebook.com" in url or "tiktok.com" in url or "twitter.com" in url or "x.com" in url or "instagram.com" in url:
-        print("❌ Social Media URL detected. โปรดเพิ่ม API สำหรับโซเชียลมีเดียใน downloader.py ก่อนใช้งาน")
-        sys.exit(1)
+    elif any(domain in url for domain in ["facebook.com", "fb.watch", "tiktok.com", "twitter.com", "x.com", "instagram.com"]):
+        download_social(url, output_path)
     else:
         download_direct(url, output_path)
 
