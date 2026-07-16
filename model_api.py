@@ -215,7 +215,8 @@ def reduce_noise(audio_data, sr, prop_decrease=0.6, stationary=True):
     return nr.reduce_noise(y=audio_data, sr=sr, prop_decrease=prop_decrease, stationary=stationary)
 
 def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True):
-    chunk_len = 60 * sr
+    import gc
+    chunk_len = 30 * sr
     overlap_len = 2 * sr
     step = chunk_len - overlap_len
     
@@ -249,6 +250,9 @@ def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True):
             
         out[start:end] += chunk
         start += step
+        
+        del chunk
+        gc.collect()
         
     return out
 
