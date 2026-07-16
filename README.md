@@ -4,29 +4,26 @@ End-to-end pipeline that takes a raw audio file and produces a **speaker-attribu
 
 ## Pipeline Overview
 
-```
-  Audio File ──▶ main.py ──▶ transcript.json + transcript.srt
-                   │                │
-                   │                ▼
-                   │        summarizer.py ──▶ Meeting Artifacts
-                   │         --tasks ...      .xlsx .docx .pptx .canvas .md
+```text
+  Audio File ──▶ pipeline_runner.py ──(HTTP POST)──▶ model_api.py (FastAPI :8001)
+                   (Orchestrator)                       │   │
+                   │                                    │   ▼
+                   │                                    │ Models kept in VRAM (GPU)
+                   │                                    │ 1. Pyannote (Diarization)
+                   │                                    │ 2. Whisper (ASR)
+                   ▼                                    │
+              transcript.json ◀───────(JSON Response)───┘
                    │
-              job_state.json  ◀── shared IPC ──▶  output/runs/run_*/
-                   │
-          ┌────────┴────────┐
-          ▼                 ▼
-      app.py           mcp_server.py
-    (Gradio UI)        (MCP SSE :8000)
-    port 7860          AI agent tools
+                   ▼
+             summarizer.py ──▶ Meeting Artifacts (.xlsx, .docx, .pptx)
 ```
 
-| Phase | What it does | Library / Model |
-|-------|-------------|-----------------|
-| **1 – Preprocessing** | Dereverberation → Noise reduction → 16 kHz mono WAV | `nara_wpe`, `noisereduce` |
-| **2 – Diarization** | "Who spoke when?" + VRAM cleanup | `pyannote/speaker-diarization-3.1` |
-| **3 – Thai ASR** | Per-segment transcription (bfloat16, CUDA) | `nectec/Pathumma-whisper-th-large-v3` |
-| **4 – Output** | Structured transcript | JSON + SRT |
-| **5 – Summarizer** | Modular, task-selective artifact generation | OpenAI GPT (`gpt-4o-mini`) |
+| Phase | Component | Location | Description |
+|-------|-----------|----------|-------------|
+| 1-3 | **Model API** | `model_api.py` | FastAPI server holding Pyannote & Whisper in VRAM. Handles heavy GPU processing via HTTP endpoints. |
+| 4 | **Runner** | `pipeline_runner.py` | Orchestrates the workflow, uploads files to API, and saves JSON/SRT outputs. |
+| 5 | **UI/Agent** | `app.py`, `mcp_server.py` | Interfaces for human users (Web UI) and AI agents (MCP). |
+| 6 | **Summarizer** | `summarizer.py` | LLM post-processing for business artifacts. |
 
 Optimised for **NVIDIA GPUs** with CUDA support (RTX 30/40/50 series, CUDA 12.x, bfloat16).
 
@@ -36,13 +33,16 @@ Optimised for **NVIDIA GPUs** with CUDA support (RTX 30/40/50 series, CUDA 12.x,
 
 ```
 .
-├── main.py              # ASR + Diarization pipeline (Phases 1–4)
+├── main.py              # Lightweight HTTP client for pipeline testing
 ├── app.py               # Gradio Web UI (with history tab)
 ├── mcp_server.py        # MCP server for AI agents (SSE, port 8000)
-├── pipeline_runner.py   # Shared background pipeline executor
+├── model_api.py         # 🧠 FastAPI GPU Inference Server (port 8001)
+├── pipeline_runner.py   # Shared background pipeline executor via HTTP
 ├── job_state.py         # File-based IPC state manager
 ├── summarizer.py        # LLM post-processing (Phase 5, modular --tasks)
-├── download_yt.py       # Helper: download YouTube audio as 16 kHz WAV
+├── download_rapid.py    # Helper: download YouTube audio as 16 kHz WAV
+├── docker-compose.yml   # Docker deployment configuration
+├── Dockerfile           # Docker image definition
 ├── requirements.txt     # Pinned Python dependencies
 ├── SPEC.txt             # Technical specification document
 ├── README.md            # This file
@@ -314,45 +314,6 @@ Available via Web UI accordion or MCP `start_transcription` parameters:
 ```
 
 ---
-
-## Architecture
-
-```
-┌────────────┐    ┌──────────────────────────┐    ┌─────────────┐
-│ Raw Audio  │───▶│  Phase 1: Preprocessing  │───▶│ 16 kHz WAV  │
-│ (any fmt)  │    │  • WPE dereverberation   │    └──────┬──────┘
-└────────────┘    │  • Spectral noise gate   │           │
-                  │  (chunked, 60s windows)  │           │
-                  └──────────────────────────┘           │
-                                                         ▼
-                  ┌──────────────────────────┐    ┌─────────────┐
-                  │  Phase 2: Diarization    │◀───│  pyannote   │
-                  │  "who spoke when?"       │    │  3.1 (GPU)  │
-                  └───────────┬──────────────┘    └─────────────┘
-                              │
-                       🔥 VRAM cleanup
-                       del + gc + empty_cache
-                              │
-                              ▼
-                  ┌──────────────────────────┐    ┌─────────────┐
-                  │  Phase 3: Thai ASR       │◀───│  Pathumma   │
-                  │  per-segment (≤25s each) │    │  Whisper v3 │
-                  │  transcription           │    │  (bf16,GPU) │
-                  └───────────┬──────────────┘    └─────────────┘
-                              │
-                              ▼
-                  ┌──────────────────────────┐
-                  │  Phase 4: Output         │
-                  │  JSON + SRT files        │
-                  └───────────┬──────────────┘
-                              │
-                              ▼
-                  ┌──────────────────────────┐    ┌─────────────┐
-                  │  Phase 5: Summarizer     │◀───│  OpenAI GPT │
-                  │  12 selectable tasks     │    │  (optional) │
-                  │  XLSX·DOCX·PPTX·Canvas   │    └─────────────┘
-                  └──────────────────────────┘
-```
 
 ### Web UI & MCP Architecture (IPC via `job_state.json`)
 

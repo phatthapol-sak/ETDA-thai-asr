@@ -52,13 +52,12 @@
 │         └──────────┬─────────────────────┘                      │
 │                    │                                            │
 │         ┌──────────▼──────────┐                                │
-│         │  pipeline_runner.py │  ← Background Thread Executor  │
-│         │  (Orchestrator)     │                                │
+│         │  pipeline_runner.py │  ← HTTP Orchestrator           │
 │         └──────────┬──────────┘                                │
-│                    │                                            │
+│                    │ (HTTP POST)                                │
 │         ┌──────────▼──────────┐                                │
-│         │     main.py         │  ← Core ML Pipeline Engine     │
-│         │  (4 Phases Engine)  │                                │
+│         │   model_api.py      │  ← FastAPI GPU Server (:8001)  │
+│         │ (Pyannote & Whisper)│                                │
 │         └─────────────────────┘                                │
 │                                                                 │
 │  ┌─────────────┐   ┌───────────────┐   ┌────────────────────┐  │
@@ -72,12 +71,9 @@
 ```
 Input Audio/YouTube URL
     → download_rapid.py (YouTube only, via RapidAPI)
-    → main.py: load_audio() → resample 16kHz
-    → main.py: dereverberate() (WPE)
-    → main.py: reduce_noise() (Spectral Gating)
-    → main.py: run_diarization() (pyannote, GPU)
-    → main.py: load_asr_pipeline() + transcribe_segments() (Whisper, GPU)
-    → main.py: save_json/srt/vtt/txt()
+    → pipeline_runner.py: Sends HTTP POST to model_api.py
+    → model_api.py: Preprocess → Diarization → ASR (All on GPU)
+    → pipeline_runner.py: Receives JSON → save_json/srt/vtt/txt()
     → summarizer.py (optional, LLM → .md + .docx)
 ```
 
@@ -85,36 +81,24 @@ Input Audio/YouTube URL
 
 ## 4. ไฟล์ทั้งหมดและหน้าที่ (File Map)
 
-### 4.1 `main.py` — Core ML Pipeline Engine (831 lines)
+### 4.1 `main.py` — Lightweight HTTP Client
 
-**หน้าที่:** หัวใจของระบบ ทำงาน 4 เฟสหลัก: Preprocessing → Diarization → ASR → Output
+**หน้าที่:** Script สำหรับรันทดสอบ pipeline ผ่าน CLI โดยส่งคำสั่งไปยัง `model_api.py` 
 
-**Constants สำคัญ:**
-- `TARGET_SR = 16_000` — Sample rate เป้าหมาย
-- `DIARIZATION_MODEL = "pyannote/speaker-diarization-3.1"`
-- `ASR_MODEL = "nectec/Pathumma-whisper-th-large-v3"`
-- `MIN_SEGMENT_DURATION = 0.3` — ข้าม segment สั้นกว่า 300ms
-- `MAX_SEGMENT_DURATION = 25.0` — แบ่ง segment ยาวกว่า 25 วิ (Whisper limit ~30s)
+**ฟังก์ชันหลัก:** จัดการ arguments และส่ง HTTP POST `multipart/form-data` พร้อมรับ JSON response มาเซฟลงไฟล์ `transcript.json`, `transcript.srt`, `transcript.vtt`, `transcript.txt`
 
-**Functions หลัก:**
+---
 
-| Function | หน้าที่ |
-|----------|---------|
-| `load_audio(path, run_dir)` | โหลดเสียง, ถ้า MP4 จะ extract audio ด้วย pydub แล้วลบ MP4 ทิ้ง |
-| `resample(audio, orig_sr, target_sr)` | Resample ด้วย librosa |
-| `_process_chunked(audio, sr, process_fn, ...)` | ประมวลผลเสียงยาวเป็น chunk (60s + 2s overlap) ป้องกัน RAM ล้น |
-| `dereverberate(audio, sr, state_callback)` | WPE dereverberation (STFT: 512, shift: 128, iter: 5) |
-| `reduce_noise(audio, sr, ...)` | Spectral gating noise reduction |
-| `preprocess_audio(input, output, ...)` | Pipeline เต็ม: load → resample → dereverb → denoise → save WAV |
-| `run_diarization(audio_path, hf_token, ...)` | pyannote diarization บน GPU + cleanup VRAM หลังเสร็จ |
-| `load_asr_pipeline(hf_token)` | โหลด Whisper Thai, ใช้ bfloat16 บน Ampere+, fallback float16 |
-| `_split_long_segments(segments, max_dur)` | แบ่ง segment >25s ออกเป็นชิ้นย่อย |
-| `transcribe_segments(asr_pipe, audio_path, segments, ...)` | ถอดเสียงทีละ segment, เช็ค cancellation ทุก segment |
-| `save_json/srt/vtt/txt(results, path)` | เซฟ output หลายรูปแบบ |
+### 4.1.5 `model_api.py` — FastAPI GPU Inference Server (NEW)
 
-**Compatibility Patch (line 52-56):** Monkey-patch `torch.load` ให้ใช้ `weights_only=False` เพื่อ PyTorch 2.6+ compatibility กับ pyannote checkpoints
+**หน้าที่:** โหลด ML Models (Diarization + ASR) ไว้บน GPU ตลอดเวลา แล้วเปิด HTTP endpoints ให้ web-ui / mcp-server เรียกใช้ผ่าน `pipeline_runner.py`
 
-**⚠️ Bug:** ใน `main()` (line 771-772) ตัวแปร `json_path` และ `srt_path` ไม่ได้ define — จะ crash ถ้ารัน CLI โดยตรง แต่ไม่มีผลเมื่อเรียกผ่าน `pipeline_runner.py`
+**Endpoints:**
+- `GET /health`
+- `POST /preprocess`
+- `POST /diarize`
+- `POST /transcribe`
+- `POST /pipeline` (All-in-one)
 
 ---
 
@@ -159,7 +143,7 @@ class PipelineSettings:
 | `run_pipeline(file_path, settings, owner, source_url)` | **ฟังก์ชันหลัก** รัน 4 เฟสเรียง พร้อม error handling และ metadata saving |
 | `start_pipeline_thread(file_path, settings, ...)` | Launch `run_pipeline` ใน daemon thread |
 
-**Import Pattern:** Import จาก `main.py` **ภายใน** `run_pipeline()` (runtime import) เพื่อหลีกเลี่ยง circular dependency
+**Import Pattern:** `pipeline_runner.py` ตอนนี้เรียกใช้งาน ML ผ่าน HTTP Request ไปที่ `http://localhost:8001/pipeline` (model_api.py) แทนการ import โค้ด ML โดยตรง ป้องกันปัญหา GPU Memory (OOM)
 
 ---
 
@@ -413,6 +397,25 @@ python summarizer.py --run-dir output/runs/run_XXXXXXXX_XXXXXX --tasks all
 # YouTube Download (standalone)
 python download_rapid.py "https://youtube.com/watch?v=XXXXXXXXXXX" -o output.wav
 ```
+
+---
+
+## 8.5 System Architecture Update (Phase 2: Persistent Model API)
+
+The system has been refactored from a monolithic script to a **decoupled microservice architecture** to optimize VRAM utilization on Enterprise GPUs (e.g., NVIDIA DGX, A100, RTX 4090).
+
+### Key Architectural Changes:
+
+1. **Decoupled Inference**: Machine learning models (Pyannote for Diarization and Pathumma-Whisper for ASR) are no longer loaded and unloaded dynamically in `main.py`.
+
+2. **Persistent API (`model_api.py`)**: A new FastAPI service runs continuously on port 8001, loading models into VRAM only once at startup (`@app.on_event("startup")`).
+
+3. **HTTP Communication**: The orchestrator (`pipeline_runner.py` / `main.py`) now delegates heavy processing to the API via `requests.post("http://localhost:8001/pipeline", ...)`.
+
+4. **Concurrency**: This allows the pipeline to handle multiple job requests efficiently without crashing the GPU (OOM) by relying on FastAPI's asynchronous request handling.
+
+### Developer Rule:
+> **⚠️ IMPORTANT**: When editing the AI pipeline, DO NOT add model loading logic (e.g., `transformers.pipeline` or `torch.load`) to `main.py` or `pipeline_runner.py`. All GPU-bound operations MUST remain isolated within `model_api.py`.
 
 ---
 

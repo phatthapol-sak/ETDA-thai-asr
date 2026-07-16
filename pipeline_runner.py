@@ -18,6 +18,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import requests
 import time
 import traceback
 from dataclasses import dataclass, asdict
@@ -42,6 +43,7 @@ OUTPUT_BASE = BASE_DIR / "output"
 RUNS_DIR = OUTPUT_BASE / "runs"
 UPLOADS_DIR = OUTPUT_BASE / "uploads"
 
+MODEL_API_URL = os.environ.get("MODEL_API_URL", "http://localhost:8001")
 ASR_MODEL_NAME = "nectec/Pathumma-whisper-th-large-v3"
 
 
@@ -208,10 +210,6 @@ def run_pipeline(
 
     from main import (
         PipelineCancelled,
-        preprocess_audio,
-        run_diarization,
-        load_asr_pipeline,
-        transcribe_segments,
         save_json,
         save_srt,
         save_vtt,
@@ -264,117 +262,60 @@ def run_pipeline(
             settings=asdict(settings),
         )
 
-        hf_token = os.getenv("HF_TOKEN", "")
-        if not hf_token:
-            set_error("HF_TOKEN environment variable is not set.")
-            save_metadata(run_dir, status="error", error="HF_TOKEN not set")
-            return
-
         clean_audio = run_dir / "preprocessed.wav"
         json_path = run_dir / "transcript.json"
         srt_path = run_dir / "transcript.srt"
         vtt_path = run_dir / "transcript.vtt"
         txt_path = run_dir / "transcript.txt"
 
-        # ── Phase 1: Preprocessing (0%–15%) ────────────────────────
-        if is_canceled():
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
+        # ── Send to Model API ────────────────────────────────────
         update_state(
-            phase="Preprocessing",
-            progress_message="Dereverberation & noise reduction…",
-            progress_pct=2,
-        )
-        if settings.skip_preprocess:
-            clean_audio = input_path
-            update_state(progress_message="Preprocessing skipped.", progress_pct=15)
-        else:
-            preprocess_audio(
-                input_path, clean_audio,
-                prop_decrease=settings.prop_decrease,
-                stationary=settings.stationary_noise,
-                state_callback=_make_state_callback("Preprocessing", 2, 15),
-            )
-            update_state(progress_message="Preprocessing complete.", progress_pct=15)
-
-        # ── Phase 2: Diarization (15%–45%) ─────────────────────────
-        if is_canceled():
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
-        update_state(
-            phase="Diarization",
-            progress_message="Running speaker diarization…",
-            progress_pct=18,
-        )
-        segments = run_diarization(
-            clean_audio, hf_token,
-            min_speakers=settings.min_speakers,
-            max_speakers=settings.max_speakers,
-            state_callback=_make_state_callback("Diarization", 18, 45),
-        )
-        if is_canceled():
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
-        update_state(
-            progress_message=f"Diarization complete — {len(segments)} segments.",
-            progress_pct=45,
+            phase="API Request",
+            progress_message="Sending audio to Model API (Port 8001)...",
+            progress_pct=10,
         )
 
-        if not segments:
-            set_error("No speaker segments detected.")
-            save_metadata(run_dir, status="error", error="No segments")
-            return
+        try:
+            with open(str(input_path), "rb") as f:
+                api_resp = requests.post(
+                    f"{MODEL_API_URL}/pipeline",
+                    files={"audio": (input_path.name, f)},
+                    data={
+                        "batch_size": settings.batch_size,
+                        "skip_preprocess": str(settings.skip_preprocess).lower(),
+                        "prop_decrease": str(settings.prop_decrease),
+                        "stationary_noise": str(settings.stationary_noise).lower(),
+                        "min_speakers": str(settings.min_speakers or 0),
+                        "max_speakers": str(settings.max_speakers or 0),
+                    },
+                    timeout=3600,
+                )
+            api_resp.raise_for_status()
+        except requests.ConnectionError:
+            raise RuntimeError(f"Cannot connect to Model API at {MODEL_API_URL}. Is model_api.py running?")
+        except requests.HTTPError as e:
+            detail = api_resp.text[:500] if api_resp.text else str(e)
+            raise RuntimeError(f"Model API error: {detail}")
+        except requests.Timeout:
+            raise RuntimeError("Model API request timed out (3600s).")
 
-        # ── Phase 3: ASR (45%–90%) ─────────────────────────────────
-        if is_canceled():
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
+        # ── Process API Response ─────────────────────────────────
         update_state(
-            phase="ASR",
-            progress_message="Loading ASR model…",
-            progress_pct=48,
-        )
-        asr_pipe = load_asr_pipeline(hf_token)
-        if is_canceled():
-            del asr_pipe
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
-        update_state(
-            progress_message=f"Transcribing {len(segments)} segments…",
-            progress_pct=50,
-        )
-        import time as timer
-        t_asr_start = timer.time()
-        results = transcribe_segments(
-            asr_pipe, clean_audio, segments,
-            batch_size=settings.batch_size,
-            state_callback=_make_state_callback("ASR", 50, 90),
-        )
-        t_asr_end = timer.time()
-        transcribe_time = round(t_asr_end - t_asr_start, 2)
-        realtime_factor = round(transcribe_time / audio_dur, 2) if audio_dur > 0 else 0.0
-
-        del asr_pipe
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-        if is_canceled():
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
-        update_state(
-            progress_message=f"ASR complete — {len(results)} segments.",
+            phase="Output",
+            progress_message="API processing complete. Saving outputs...",
             progress_pct=90,
         )
+
+        api_data = api_resp.json()
+        results = api_data["results"]
+        transcribe_time = api_data.get("transcription_seconds", 0)
+        api_total = api_data.get("total_seconds", 0)
+        
+        # Calculate realtime factor
+        if audio_dur and audio_dur > 0 and api_total > 0:
+            realtime_factor = round(audio_dur / api_total, 2)
+        else:
+            realtime_factor = 0.0
 
         # ── Phase 4: Output (90%–100%) ─────────────────────────────
         update_state(
