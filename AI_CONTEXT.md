@@ -56,7 +56,7 @@
 │         └──────────┬──────────┘                                │
 │                    │ (HTTP POST)                                │
 │         ┌──────────▼──────────┐                                │
-│         │   model_api.py      │  ← FastAPI GPU Server (:8001)  │
+│         │   model_api.py      │  ← FastAPI GPU Server (:8002)  │
 │         │ (Pyannote & Whisper)│                                │
 │         └─────────────────────┘                                │
 │                                                                 │
@@ -91,7 +91,7 @@ Input Audio/YouTube URL
 
 ### 4.1.5 `model_api.py` — FastAPI GPU Inference Server (NEW)
 
-**หน้าที่:** โหลด ML Models (Diarization + ASR) ไว้บน GPU ตลอดเวลา แล้วเปิด HTTP endpoints ให้ web-ui / mcp-server เรียกใช้ผ่าน `pipeline_runner.py`
+**หน้าที่:** โหลด ML Models (Diarization + ASR) ไว้บน GPU ตลอดเวลา แล้วเปิด HTTP endpoints ให้ web-ui / mcp-server เรียกใช้ผ่าน `pipeline_runner.py` (Port 8002)
 
 **Endpoints:**
 - `GET /health`
@@ -143,7 +143,7 @@ class PipelineSettings:
 | `run_pipeline(file_path, settings, owner, source_url)` | **ฟังก์ชันหลัก** รัน 4 เฟสเรียง พร้อม error handling และ metadata saving |
 | `start_pipeline_thread(file_path, settings, ...)` | Launch `run_pipeline` ใน daemon thread |
 
-**Import Pattern:** `pipeline_runner.py` ตอนนี้เรียกใช้งาน ML ผ่าน HTTP Request ไปที่ `http://localhost:8001/pipeline` (model_api.py) แทนการ import โค้ด ML โดยตรง ป้องกันปัญหา GPU Memory (OOM)
+**Import Pattern:** `pipeline_runner.py` ตอนนี้เรียกใช้งาน ML ผ่าน HTTP Request ไปที่ `http://localhost:8002/pipeline` (model_api.py) แทนการ import โค้ด ML โดยตรง ป้องกันปัญหา GPU Memory (OOM)
 
 ---
 
@@ -408,9 +408,9 @@ The system has been refactored from a monolithic script to a **decoupled microse
 
 1. **Decoupled Inference**: Machine learning models (Pyannote for Diarization and Pathumma-Whisper for ASR) are no longer loaded and unloaded dynamically in `main.py`.
 
-2. **Persistent API (`model_api.py`)**: A new FastAPI service runs continuously on port 8001, loading models into VRAM only once at startup (`@app.on_event("startup")`).
+2. **Persistent API (`model_api.py`)**: A new FastAPI service runs continuously on port 8002, loading models into VRAM only once at startup (`@app.on_event("startup")`).
 
-3. **HTTP Communication**: The orchestrator (`pipeline_runner.py` / `main.py`) now delegates heavy processing to the API via `requests.post("http://localhost:8001/pipeline", ...)`.
+3. **HTTP Communication**: The orchestrator (`pipeline_runner.py` / `main.py`) now delegates heavy processing to the API via `requests.post("http://localhost:8002/pipeline", ...)`.
 
 4. **Concurrency**: This allows the pipeline to handle multiple job requests efficiently without crashing the GPU (OOM) by relying on FastAPI's asynchronous request handling.
 

@@ -39,7 +39,7 @@ log = logging.getLogger("thai-asr-pipeline")
 # Constants
 # ---------------------------------------------------------------------------
 TARGET_SR = 16_000
-MODEL_API_URL = os.environ.get("MODEL_API_URL", "http://localhost:8001")
+MODEL_API_URL = os.environ.get("MODEL_API_URL", "http://localhost:8002")
 
 
 class PipelineCancelled(Exception):

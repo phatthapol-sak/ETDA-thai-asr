@@ -43,7 +43,7 @@ OUTPUT_BASE = BASE_DIR / "output"
 RUNS_DIR = OUTPUT_BASE / "runs"
 UPLOADS_DIR = OUTPUT_BASE / "uploads"
 
-MODEL_API_URL = os.environ.get("MODEL_API_URL", "http://localhost:8001")
+MODEL_API_URL = os.environ.get("MODEL_API_URL", "http://localhost:8002")
 ASR_MODEL_NAME = "nectec/Pathumma-whisper-th-large-v3"
 
 

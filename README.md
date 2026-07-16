@@ -5,7 +5,7 @@ End-to-end pipeline that takes a raw audio file and produces a **speaker-attribu
 ## Pipeline Overview
 
 ```text
-  Audio File ──▶ pipeline_runner.py ──(HTTP POST)──▶ model_api.py (FastAPI :8001)
+  Audio File ──▶ pipeline_runner.py ──(HTTP POST)──▶ model_api.py (FastAPI :8002)
                    (Orchestrator)                       │   │
                    │                                    │   ▼
                    │                                    │ Models kept in VRAM (GPU)
@@ -20,7 +20,7 @@ End-to-end pipeline that takes a raw audio file and produces a **speaker-attribu
 
 | Phase | Component | Location | Description |
 |-------|-----------|----------|-------------|
-| 1-3 | **Model API** | `model_api.py` | FastAPI server holding Pyannote & Whisper in VRAM. Handles heavy GPU processing via HTTP endpoints. |
+| 1-3 | **Model API** | `model_api.py` | FastAPI server holding Pyannote & Whisper in VRAM. Handles heavy GPU processing via HTTP endpoints. (Port 8002) |
 | 4 | **Runner** | `pipeline_runner.py` | Orchestrates the workflow, uploads files to API, and saves JSON/SRT outputs. |
 | 5 | **UI/Agent** | `app.py`, `mcp_server.py` | Interfaces for human users (Web UI) and AI agents (MCP). |
 | 6 | **Summarizer** | `summarizer.py` | LLM post-processing for business artifacts. |
@@ -36,7 +36,7 @@ Optimised for **NVIDIA GPUs** with CUDA support (RTX 30/40/50 series, CUDA 12.x,
 ├── main.py              # Lightweight HTTP client for pipeline testing
 ├── app.py               # Gradio Web UI (with history tab)
 ├── mcp_server.py        # MCP server for AI agents (SSE, port 8000)
-├── model_api.py         # 🧠 FastAPI GPU Inference Server (port 8001)
+├── model_api.py         # 🧠 FastAPI GPU Inference Server (port 8002)
 ├── pipeline_runner.py   # Shared background pipeline executor via HTTP
 ├── job_state.py         # File-based IPC state manager
 ├── summarizer.py        # LLM post-processing (Phase 5, modular --tasks)
