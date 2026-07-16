@@ -220,8 +220,8 @@ def start_transcription(
 
 
 @mcp.tool()
-def transcribe_youtube(
-    youtube_url: str,
+def transcribe_url(
+    url: str,
     batch_size: int = 1,
     skip_preprocess: bool = False,
     prop_decrease: float = 0.6,
@@ -229,13 +229,13 @@ def transcribe_youtube(
     min_speakers: int = 0,
     max_speakers: int = 0,
 ) -> str:
-    """Download audio from a YouTube URL and start transcription.
+    """Download audio/video from a URL (YouTube, Facebook, TikTok, GDrive) and start transcription.
 
-    Downloads the audio via RapidAPI, converts to WAV, then runs the full
+    Downloads the media using the universal downloader, extracts audio, then runs the full
     ASR pipeline (preprocessing → diarization → transcription → output).
 
     Args:
-        youtube_url  : YouTube video URL (e.g. 'https://www.youtube.com/watch?v=XXXXXXXXXXX').
+        url          : Media URL (YouTube, Facebook, TikTok, Twitter, Instagram, or Google Drive).
         batch_size   : ASR batch size (default: 1).
         skip_preprocess: Skip dereverberation & noise reduction.
         prop_decrease: Noise reduction strength 0.1-1.0 (default: 0.6).
@@ -251,23 +251,17 @@ def transcribe_youtube(
         return ("A job is already running. "
                 "Use cancel_job first, or wait for it to finish.")
 
-    url = (youtube_url or "").strip()
-    if not url:
-        return "Error: youtube_url is required."
+    target_url = (url or "").strip()
+    if not target_url:
+        return "Error: url is required."
 
-    set_started("Downloading from YouTube...")
+    set_started("Downloading from URL...")
 
-    # Validate YouTube URL
-    from download_rapid import extract_video_id
-    vid = extract_video_id(url)
-    if not vid:
-        return "Error: Invalid YouTube URL — could not extract video ID."
-
-    # Download audio via RapidAPI subprocess
+    # Download media via downloader.py
     ensure_dirs()
     try:
         result = subprocess.run(
-            [sys.executable, "download_rapid.py", url, "-o", str(UPLOADS_DIR)],
+            [sys.executable, "downloader.py", target_url, "-o", str(UPLOADS_DIR)],
             capture_output=True, text=True, check=True,
         )
     except subprocess.CalledProcessError as e:
@@ -275,17 +269,27 @@ def transcribe_youtube(
         err_lines = err_msg.splitlines()
         if len(err_lines) > 10:
             err_msg = "(truncated)...\n" + "\n".join(err_lines[-10:])
-        return f"Error: YouTube download failed:\n{err_msg}"
+        return f"Error: Download failed:\n{err_msg}"
     except Exception as e:
-        return f"Error: YouTube download failed: {e}"
+        return f"Error: Download failed: {e}"
 
-    # Parse FINAL_PATH from subprocess stdout
+    # Parse FINAL_PATH and META from subprocess stdout
     stable_path = next(
         (ln.split("FINAL_PATH:")[1].strip()
          for ln in result.stdout.splitlines()
          if ln.startswith("FINAL_PATH:")),
         None,
     )
+    
+    source_meta = {}
+    for ln in result.stdout.splitlines():
+        if ln.startswith("META:"):
+            try:
+                import json
+                source_meta = json.loads(ln.split("META:")[1].strip())
+            except Exception:
+                pass
+            break
     if not stable_path:
         return ("Error: Download completed but could not determine output path.\n"
                 f"Subprocess stdout:\n{result.stdout[-500:] if result.stdout else '(empty)'}")
@@ -304,12 +308,13 @@ def transcribe_youtube(
         file_path=stable_path,
         settings=settings,
         owner="mcp",
-        source_url=url,
+        source_url=target_url,
+        source_metadata=source_meta
     )
 
     return (
-        f"YouTube audio downloaded successfully.\n"
-        f"Video ID: {vid}\n"
+        f"Media downloaded successfully from {source_meta.get('platform', 'URL')}.\n"
+        f"Title: {source_meta.get('title', 'Unknown')}\n"
         f"Saved to internal storage.\n"
         "Transcription successfully started in the background.\n"
         "FINAL AI INSTRUCTION: Your task is complete. DO NOT monitor the status. Inform the user the job has started and END your turn immediately."
