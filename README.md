@@ -40,7 +40,7 @@ Optimised for **NVIDIA GPUs** with CUDA support (RTX 30/40/50 series, CUDA 12.x,
 ├── pipeline_runner.py   # Shared background pipeline executor via HTTP
 ├── job_state.py         # File-based IPC state manager
 ├── summarizer.py        # LLM post-processing (Phase 5, modular --tasks)
-├── download_rapid.py    # Helper: download YouTube audio as 16 kHz WAV
+├── downloader.py        # Helper: Universal Downloader (YouTube, GDrive, Direct Link)
 ├── docker-compose.yml   # Docker deployment configuration
 ├── Dockerfile           # Docker image definition
 ├── requirements.txt     # Pinned Python dependencies

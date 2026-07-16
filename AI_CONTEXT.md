@@ -237,22 +237,22 @@ class PipelineSettings:
 
 ---
 
-### 4.6 `download_rapid.py` — YouTube Downloader (170 lines)
+### 4.6 `downloader.py` — Universal Downloader (180 lines)
 
-**หน้าที่:** ดาวน์โหลดเสียงจาก YouTube ผ่าน RapidAPI (Opachi YouTube Downloader) → แปลงเป็น 16kHz mono WAV
+**หน้าที่:** ดาวน์โหลดไฟล์วิดีโอหรือเสียงจากหลากหลายแพลตฟอร์มและส่งเข้า Pipeline
 
-**ขั้นตอน:**
-1. Extract Video ID จาก URL (regex)
-2. ดึงชื่อคลิปต้นฉบับภาษาไทยผ่าน YouTube OEmbed API เพื่อแก้ปัญหา RapidAPI แปลชื่อคลิปเอง
-3. ส่งคำสั่ง download ไป RapidAPI → ได้ `progressId`
-4. Poll สถานะทุก 3 วินาที (max 120 รอบ ≈ 6 นาที) จนได้ `downloadUrl`
-5. ดาวน์โหลด MP3 → FFmpeg แปลงเป็น WAV 16kHz mono → ลบ MP3
+**ขั้นตอนและ Routing:**
+1. **YouTube (RapidAPI):** ตรวจจับ `youtube.com` / `youtu.be` → ดึง Video ID → เรียก RapidAPI ดาวน์โหลดเป็น .mp3
+2. **Google Drive:** ตรวจจับ `drive.google.com` → โหลดผ่านไลบรารี `gdown`
+3. **Social Media (FB, TikTok, X, IG):** มี Placeholder เตรียมรับ API เสริมในอนาคต
+4. **Direct Link:** ใช้ `requests.get` โหลดตรงลงเครื่องแบบ Streaming
 
 **Environment Variable:**
-- `RAPIDAPI_KEY` — อ่านจาก `.env` (ผ่าน `os.environ`)
+- `RAPIDAPI_KEY` — อ่านจาก `.env` (ผ่าน `os.environ`) ใช้เฉพาะ YouTube RapidAPI
 - `RAPIDAPI_HOST = "youtube-mp4-mp3-downloader.p.rapidapi.com"`
 
-**Output Protocol:** พิมพ์ `FINAL_PATH:<path>` ใน stdout ให้ `app.py` parse
+**Output Protocol:** 
+พิมพ์ `FINAL_PATH:<path>` และ `META:<json_string>` ใน stdout ให้ `app.py` นำไปใช้งานต่อ
 
 ---
 

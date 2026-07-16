@@ -7,6 +7,7 @@ import tempfile
 import re
 import time
 import os
+import json
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -26,7 +27,7 @@ def sanitize_filename(name: str) -> str:
 def download_audio(youtube_url: str, output_path: str):
     video_id = extract_video_id(youtube_url)
     if not video_id:
-        print("❌ Error: ลิงก์ YouTube ไม่ถูกต้อง ไม่พบ Video ID")
+        print("❌ Error: ลิงก์ YouTube ไม่ถูกต้อง / ไม่พบ Video ID")
         sys.exit(1)
 
     print(f"\n{'─' * 60}")
@@ -123,48 +124,29 @@ def download_audio(youtube_url: str, output_path: str):
         sys.exit(1)
 
     # ────────────────────────────────────────────────────────────
-    # ขั้นตอนที่ 3: โหลดไฟล์ .mp3 ลงเครื่อง และแปลงเป็น .wav 16kHz
+    # ขั้นตอนที่ 3: โหลดไฟล์ .mp3 ลงเครื่อง
     # ────────────────────────────────────────────────────────────
-    print("  ⬇️ [3/3] กำลังดาวน์โหลดไฟล์เสียงเข้า RunPod...")
-    temp_audio = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
-    try:
-        audio_res = requests.get(download_url, stream=True, timeout=30)
-        audio_res.raise_for_status()
-        with open(temp_audio.name, 'wb') as f:
-            for chunk in audio_res.iter_content(chunk_size=8192):
-                f.write(chunk)
-    except Exception as e:
-        print(f"  ❌ Download failed: {e}")
-        Path(temp_audio.name).unlink(missing_ok=True)
-        sys.exit(1)
-
-    print("  🎛️ Converting to 16 kHz Mono WAV (PCM-16)...")
+    print("  ⬇️ [3/3] กำลังดาวน์โหลดไฟล์เสียงเข้าเครื่อง...")
     
     # ถ้า output_path เป็นโฟลเดอร์ ให้เซฟด้วยชื่อคลิป
     out_path = Path(output_path)
     if out_path.is_dir():
         safe_title = sanitize_filename(video_title)
-        final_path = str(out_path / f"{safe_title}.wav")
+        final_path = str(out_path / f"{safe_title}.mp3")
     else:
         if output_path == "test_audio.wav":
             safe_title = sanitize_filename(video_title)
-            final_path = f"{safe_title}.wav"
+            final_path = f"{safe_title}.mp3"
         else:
-            final_path = str(out_path.with_suffix(".wav"))
-    
-    # 🚨 โค้ด FFmpeg สมบูรณ์พร้อมรัน 🚨
-    ffmpeg_cmd = [
-        "ffmpeg", "-i", temp_audio.name,
-        "-ac", "1",
-        "-ar", "16000",
-        "-acodec", "pcm_s16le",
-        "-y",
-        "-loglevel", "error",
-        final_path
-    ]
+            final_path = str(out_path.with_suffix(".mp3"))
 
     try:
-        subprocess.run(ffmpeg_cmd, check=True)
+        audio_res = requests.get(download_url, stream=True, timeout=30)
+        audio_res.raise_for_status()
+        with open(final_path, 'wb') as f:
+            for chunk in audio_res.iter_content(chunk_size=8192):
+                f.write(chunk)
+                
         size_mb = Path(final_path).stat().st_size / (1024 * 1024)
         print(f"\n{'═' * 60}")
         print(f"  ✅ Ready for ASR Pipeline!")
@@ -172,16 +154,84 @@ def download_audio(youtube_url: str, output_path: str):
         print(f"  Size : {size_mb:.1f} MB")
         print(f"{'═' * 60}\n")
         print(f"FINAL_PATH:{final_path}")
-    except subprocess.CalledProcessError:
-        print("  ❌ FFmpeg conversion failed.")
-    finally:
-        # เคลียร์ไฟล์ขยะ MP3 ทิ้งเสมอเพื่อไม่ให้เปลืองพื้นที่ RunPod
-        Path(temp_audio.name).unlink(missing_ok=True)
+        meta = {"platform": "YouTube (RapidAPI)", "source_url": youtube_url, "title": video_title, "video_id": video_id}
+        print(f"META: {json.dumps(meta)}")
+    except Exception as e:
+        print(f"  ❌ Download failed: {e}")
+        Path(final_path).unlink(missing_ok=True)
+        sys.exit(1)
+
+def download_direct(url: str, output_path: str):
+    import urllib.parse
+    parsed = urllib.parse.urlparse(url)
+    filename = Path(parsed.path).name or "downloaded_file.mp3"
+    
+    out_path = Path(output_path)
+    if out_path.is_dir():
+        final_path = str(out_path / filename)
+    else:
+        final_path = str(out_path)
+
+    print(f"  ⬇️ กำลังดาวน์โหลดไฟล์จากลิงก์ตรง: {url}")
+    try:
+        res = requests.get(url, stream=True, timeout=30)
+        res.raise_for_status()
+        with open(final_path, 'wb') as f:
+            for chunk in res.iter_content(chunk_size=8192):
+                f.write(chunk)
+                
+        size_mb = Path(final_path).stat().st_size / (1024 * 1024)
+        print(f"FINAL_PATH:{final_path}")
+        meta = {"platform": "Direct Link", "source_url": url, "title": Path(final_path).stem}
+        print(f"META: {json.dumps(meta)}")
+    except Exception as e:
+        print(f"  ❌ Download failed: {e}")
+        Path(final_path).unlink(missing_ok=True)
+        sys.exit(1)
+
+def download_gdrive(url: str, output_path: str):
+    try:
+        import gdown
+    except ImportError:
+        print("❌ Error: ไม่พบไลบรารี gdown กรุณารันคำสั่ง pip install gdown")
+        sys.exit(1)
+        
+    out_path = Path(output_path)
+    if out_path.is_dir():
+        final_path = str(out_path / "gdrive_audio.mp3") 
+    else:
+        final_path = str(out_path)
+
+    print(f"  ⬇️ กำลังดาวน์โหลดไฟล์จาก Google Drive: {url}")
+    try:
+        output = gdown.download(url, final_path, quiet=False, fuzzy=True)
+        if not output:
+            raise Exception("gdown returned None")
+            
+        final_path = output
+        size_mb = Path(final_path).stat().st_size / (1024 * 1024)
+        print(f"FINAL_PATH:{final_path}")
+        meta = {"platform": "Google Drive", "source_url": url, "title": Path(final_path).stem}
+        print(f"META: {json.dumps(meta)}")
+    except Exception as e:
+        print(f"  ❌ Google Drive download failed: {e}. Make sure the link is public.")
+        sys.exit(1)
+
+def route_download(url: str, output_path: str):
+    if "youtube.com" in url or "youtu.be" in url:
+        download_audio(url, output_path)
+    elif "drive.google.com" in url:
+        download_gdrive(url, output_path)
+    elif "facebook.com" in url or "tiktok.com" in url or "twitter.com" in url or "x.com" in url or "instagram.com" in url:
+        print("❌ Social Media URL detected. โปรดเพิ่ม API สำหรับโซเชียลมีเดียใน downloader.py ก่อนใช้งาน")
+        sys.exit(1)
+    else:
+        download_direct(url, output_path)
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Download YouTube audio via RapidAPI (2-Steps).")
-    parser.add_argument("url", type=str, help="YouTube URL or Video ID")
-    parser.add_argument("-o", "--output", type=str, default="test_audio.wav", help="Output WAV filename (optional)")
+    parser = argparse.ArgumentParser(description="Universal Downloader")
+    parser.add_argument("url", type=str, help="URL of the media to download")
+    parser.add_argument("-o", "--output", type=str, default="test_audio.wav", help="Output filename or directory (optional)")
     args = parser.parse_args()
 
-    download_audio(args.url, args.output)
+    route_download(args.url, args.output)

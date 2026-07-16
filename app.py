@@ -130,18 +130,14 @@ def start_processing(
 
     ensure_dirs()
 
-    # ── YouTube download ──────────────────────────────────────────────────
+    # ── Universal download ──────────────────────────────────────────────────
     if (youtube_url or "").strip():
-        yield (_status_md("processing", "Downloading", "Downloading audio via RapidAPI…", 0),
+        url = youtube_url.strip()
+        yield (_status_md("processing", "Downloading", "Downloading media via Universal Downloader…", 0),
                gr.update(visible=True), "", "", None)
         try:
-            from download_rapid import extract_video_id
-            vid = extract_video_id(youtube_url.strip())
-            if not vid:
-                yield _err("Invalid YouTube URL — could not extract video ID.")
-                return
             result = subprocess.run(
-                [sys.executable, "download_rapid.py", youtube_url.strip(), "-o", str(UPLOADS_DIR)],
+                [sys.executable, "downloader.py", url, "-o", str(UPLOADS_DIR)],
                 capture_output=True, text=True, check=True,
             )
             stable_path = next(
@@ -150,12 +146,32 @@ def start_processing(
                  if ln.startswith("FINAL_PATH:")),
                 None,
             )
+            meta_json_str = next(
+                (ln.split("META:")[1].strip()
+                 for ln in result.stdout.splitlines()
+                 if ln.startswith("META:")),
+                None,
+            )
             if not stable_path:
                 yield _err("Download completed but could not determine output path.")
                 return
+                
+            source_meta = {}
+            if meta_json_str:
+                try:
+                    import json
+                    source_meta = json.loads(meta_json_str)
+                except Exception:
+                    pass
+            if not source_meta:
+                source_meta = {
+                    "platform": "Unknown URL",
+                    "source_url": url,
+                    "title": Path(stable_path).stem
+                }
         except subprocess.CalledProcessError as e:
             # พิมพ์ error ลงใน terminal เพื่อให้ debug ได้ง่าย
-            print("\n--- RapidAPI Download Failed ---", file=sys.stderr)
+            print("\n--- Universal Download Failed ---", file=sys.stderr)
             print("STDOUT:\n" + e.stdout, file=sys.stderr)
             print("STDERR:\n" + e.stderr, file=sys.stderr)
             print("--------------------------------\n", file=sys.stderr)
@@ -181,6 +197,7 @@ def start_processing(
         dst = UPLOADS_DIR / src.name
         shutil.copy2(str(src), str(dst))
         stable_path = str(dst)
+        source_meta = {}
 
     # ── Build settings & launch ───────────────────────────────────────────
     settings = PipelineSettings(
@@ -191,7 +208,13 @@ def start_processing(
         min_speakers=int(min_speakers) if min_speakers and int(min_speakers) > 0 else None,
         max_speakers=int(max_speakers) if max_speakers and int(max_speakers) > 0 else None,
     )
-    start_pipeline_thread(file_path=stable_path, settings=settings, owner="anonymous", source_url=(youtube_url or "").strip())
+    start_pipeline_thread(
+        file_path=stable_path,
+        settings=settings,
+        owner="anonymous",
+        source_url=(youtube_url or "").strip(),
+        source_metadata=source_meta
+    )
 
     yield (_status_md("processing", "Starting", "Initializing job…", 0),
            gr.update(visible=True), "", "", None)
@@ -257,6 +280,10 @@ def view_job_details(evt: gr.SelectData):
     meta = load_metadata(run_dir)
     _, srt_text, audio_path = _load_results(str(run_dir))
 
+    original_file = meta.get("original_file_name")
+    if original_file and (run_dir / original_file).is_file():
+        audio_path = str(run_dir / original_file)
+
     # ── Status color ──
     status = meta.get("status", "unknown")
     status_color = _STATUS_COLORS.get(status, "#6b7280")
@@ -284,6 +311,12 @@ def view_job_details(evt: gr.SelectData):
         _row("Job ID",          jid, "🔖"),
         _row("Name",            meta.get("audio_filename", "—"), "📁"),
     ]
+    
+    src_meta = meta.get("source_metadata", {})
+    if src_meta.get("platform"):
+        meta_rows_list.insert(2, _row("Platform", src_meta["platform"], "🌐"))
+        meta_rows_list.insert(3, _row("Video Title", src_meta.get("title", "—"), "📺"))
+
     if meta.get("source_url"):
         meta_rows_list.append(_row("Link", f"<a href='{meta['source_url']}' target='_blank' style='color:#3b82f6; text-decoration:none; display:inline-block; margin-left:0; padding-left:0;'>{meta['source_url']}</a>", "🔗"))
     
@@ -480,8 +513,8 @@ def build_ui() -> gr.Blocks:
                         type="filepath", file_types=["audio", "video"],
                     )
                     youtube_url = gr.Textbox(
-                        label="Or Paste YouTube URL",
-                        placeholder="https://www.youtube.com/watch?v=…",
+                        label="Or Paste Any URL (YouTube, TikTok, FB, Drive, Direct Link)",
+                        placeholder="https://www.youtube.com/watch?v=… or https://example.com/audio.mp3",
                         lines=1,
                     )
 

@@ -197,6 +197,7 @@ def run_pipeline(
     settings: PipelineSettings | None = None,
     owner: str = "system",
     source_url: str = "",
+    source_metadata: dict = None,
 ) -> None:
     """Run the full ASR pipeline with state updates and metadata tracking.
 
@@ -225,6 +226,13 @@ def run_pipeline(
         input_path = Path(file_path).resolve()
         audio_filename = input_path.name
         
+        import shutil
+        original_saved_path = run_dir / input_path.name
+        try:
+            shutil.copy2(input_path, original_saved_path)
+        except Exception:
+            pass
+        
         # ── Create metadata.json ───────────────────────────────────
         audio_dur = _get_audio_duration(input_path)
         file_size_bytes = input_path.stat().st_size
@@ -236,6 +244,7 @@ def run_pipeline(
             job_id=run_dir.name,
             status="processing",
             audio_filename=audio_filename,
+            original_file_name=input_path.name,
             audio_duration=_format_duration(audio_dur),
             audio_duration_seconds=round(audio_dur, 1),
             file_size_mb=file_size_mb,
@@ -244,6 +253,7 @@ def run_pipeline(
             started_at=started_time,
             owner=owner,
             source_url=source_url,
+            source_metadata=source_metadata or {},
             settings=asdict(settings),
         )
 
@@ -418,6 +428,7 @@ def start_pipeline_thread(
     settings: PipelineSettings | None = None,
     owner: str = "system",
     source_url: str = "",
+    source_metadata: dict = None,
 ) -> None:
     """Launch run_pipeline in a daemon background thread."""
     import threading
@@ -429,6 +440,7 @@ def start_pipeline_thread(
             "settings": settings,
             "owner": owner,
             "source_url": source_url,
+            "source_metadata": source_metadata,
         },
         daemon=True,
     )

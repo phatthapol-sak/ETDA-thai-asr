@@ -186,7 +186,7 @@ def load_audio(file_path: str):
     import subprocess
     import tempfile
     p = Path(file_path)
-    if p.suffix.lower() in [".mp4", ".mkv", ".mov", ".m4a"]:
+    if p.suffix.lower() not in [".wav", ".flac"]:
         tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
         tmp.close()
         subprocess.run([
