@@ -228,7 +228,7 @@ async def health():
             "gpu_name": torch.cuda.get_device_name(0),
             "gpu_memory_allocated_mb": round(torch.cuda.memory_allocated(0) / 1024**2, 1),
             "gpu_memory_reserved_mb": round(torch.cuda.memory_reserved(0) / 1024**2, 1),
-            "gpu_memory_total_mb": round(torch.cuda.get_device_properties(0).total_mem / 1024**2, 1),
+            "gpu_memory_total_mb": round(torch.cuda.get_device_properties(0).total_memory / 1024**2, 1),
         }
 
     return {
@@ -624,7 +624,7 @@ if __name__ == "__main__":
     print(f"  CUDA available : {torch.cuda.is_available()}")
     if torch.cuda.is_available():
         print(f"  GPU            : {torch.cuda.get_device_name(0)}")
-        total_mem = torch.cuda.get_device_properties(0).total_mem / 1024**3
+        total_mem = torch.cuda.get_device_properties(0).total_memory / 1024**3
         print(f"  VRAM           : {total_mem:.1f} GB")
     print("═" * 60)
     print()
