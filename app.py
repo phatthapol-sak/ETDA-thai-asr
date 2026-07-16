@@ -260,7 +260,7 @@ def view_job_details(evt: gr.SelectData):
         "<h3 style='margin:0'>🔍 Quick View</h3>"
         "</div>"
     )
-    _empty = (_empty_header, gr.update(visible=False), "<em style='color:var(--body-text-color-subdued, #9ca3af)'>👆 Select a row from the table above to view details.</em>")
+    _empty = (_empty_header, gr.update(visible=False), gr.update(visible=False), "<em style='color:var(--body-text-color-subdued, #9ca3af)'>👆 Select a row from the table above to view details.</em>")
     if evt is None or evt.index is None:
         return _empty
 
@@ -275,7 +275,7 @@ def view_job_details(evt: gr.SelectData):
 
     if not run_dir.is_dir():
         gr.Warning(f"Run directory not found: {jid}")
-        return _empty_header, gr.update(visible=False), f"<em style='color:var(--error-text-color, #ef4444)'>Run directory not found: {jid}</em>"
+        return _empty_header, gr.update(visible=False), gr.update(visible=False), f"<em style='color:var(--error-text-color, #ef4444)'>Run directory not found: {jid}</em>"
 
     meta = load_metadata(run_dir)
     _, srt_text, audio_path = _load_results(str(run_dir))
@@ -424,7 +424,16 @@ def view_job_details(evt: gr.SelectData):
     </div>
     """
 
-    return header, gr.update(value=audio_path, visible=bool(audio_path)), body
+    is_video = audio_path and str(audio_path).lower().endswith((".mp4", ".mkv", ".mov", ".webm"))
+    
+    if is_video:
+        audio_update = gr.update(visible=False, value=None)
+        video_update = gr.update(visible=True, value=audio_path)
+    else:
+        audio_update = gr.update(visible=bool(audio_path), value=audio_path)
+        video_update = gr.update(visible=False, value=None)
+
+    return header, audio_update, video_update, body
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -603,8 +612,13 @@ def build_ui() -> gr.Blocks:
                 )
                 detail_header = gr.HTML(_empty_header)
                 detail_audio = gr.Audio(
-                    label="🔊 Processed Audio", type="filepath",
+                    label="🔊 Audio Player", type="filepath",
                     interactive=False, visible=False,
+                )
+                detail_video = gr.Video(
+                    label="🎥 Video Player",
+                    interactive=False, visible=False,
+                    height=360,
                 )
                 detail_body = gr.HTML(
                     "<em style='color:var(--body-text-color-subdued, #9ca3af)'>👆 Select a row from the table above to view details.</em>"
@@ -612,7 +626,7 @@ def build_ui() -> gr.Blocks:
 
                 history_table.select(
                     fn=view_job_details,
-                    inputs=[], outputs=[detail_header, detail_audio, detail_body],
+                    inputs=[], outputs=[detail_header, detail_audio, detail_video, detail_body],
                 )
 
                 def _refresh_table_only():

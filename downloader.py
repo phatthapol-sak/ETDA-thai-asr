@@ -230,32 +230,53 @@ def download_social(url: str, output_path: str):
     print(f"  ⬇️ กำลังดาวน์โหลดจากโซเชียลมีเดียด้วย yt-dlp: {url}")
     
     ydl_opts = {
-        'format': 'bestaudio/best',
+        'format': 'bestvideo[vcodec*=h264][ext=mp4]+bestaudio[ext=m4a]/best[vcodec*=h264][ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
+        'merge_output_format': 'mp4',
         'outtmpl': str(out_dir / '%(title)s.%(ext)s'),
         'restrictfilenames': True,
         'noplaylist': True,
         'quiet': False,
-        'postprocessors': [{
-            'key': 'FFmpegExtractAudio',
-            'preferredcodec': 'mp3',
-            'preferredquality': '128',
-        }],
     }
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info_dict = ydl.extract_info(url, download=True)
-            # yt-dlp with FFmpegExtractAudio changes the extension to .mp3
             filename = ydl.prepare_filename(info_dict)
-            final_path = str(Path(filename).with_suffix('.mp3'))
+            final_path = str(Path(filename).with_suffix('.mp4'))
+            
+            # Convert audio to standard AAC for browser compatibility
+            import subprocess
+            tmp_aac = str(Path(final_path).with_suffix('.tmp_aac.mp4'))
+            subprocess.run([
+                'ffmpeg', '-y', '-i', final_path,
+                '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
+                tmp_aac
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            Path(final_path).unlink()
+            Path(tmp_aac).rename(final_path)
             
             size_mb = Path(final_path).stat().st_size / (1024 * 1024)
             print(f"FINAL_PATH:{final_path}")
             platform_name = info_dict.get("extractor_key", "Social Media").title()
+            
+            raw_title = info_dict.get("title", "")
+            desc = info_dict.get("description", "")
+            
+            # ถ้าเป็น Facebook หรือ title เป็นพวก 21K_views_... ให้ใช้ description แทน
+            if not raw_title or str(raw_title).strip().lower() in ["", "na", "none", "null"] or "_views_" in str(raw_title) or "_reactions_" in str(raw_title):
+                raw_title = desc
+                
+            if not raw_title or str(raw_title).strip() == "":
+                raw_title = f"{platform_name} Video {info_dict.get('id', '')}".strip()
+                
+            raw_title = str(raw_title).strip().split("\n")[0]
+            if len(raw_title) > 80:
+                raw_title = raw_title[:77] + "..."
+                
             meta = {
                 "platform": platform_name,
                 "source_url": url,
-                "title": info_dict.get("title", "Unknown_Title")
+                "title": raw_title
             }
             print(f"META: {json.dumps(meta)}")
     except Exception as e:

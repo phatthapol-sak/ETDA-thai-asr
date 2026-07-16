@@ -189,10 +189,15 @@ def load_audio(file_path: str):
     if p.suffix.lower() not in [".wav", ".flac"]:
         tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
         tmp.close()
-        subprocess.run([
-            "ffmpeg", "-y", "-i", str(p),
-            "-ac", "1", "-ar", "16000", "-vn", tmp.name
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.run([
+                "ffmpeg", "-y", "-i", str(p),
+                "-ac", "1", "-ar", "16000", "-vn", tmp.name
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        except subprocess.CalledProcessError as e:
+            Path(tmp.name).unlink(missing_ok=True)
+            raise RuntimeError(f"FFmpeg failed to extract audio. Maybe the video has no audio track? Error: {e.stderr}")
+            
         audio, sr = sf.read(tmp.name, dtype="float32")
         Path(tmp.name).unlink(missing_ok=True)
         return audio, sr
@@ -385,9 +390,6 @@ async def diarize(
     try:
         from pyannote.audio import Pipeline as PyannotePipeline
         from pyannote.audio.pipelines.utils.hook import ProgressHook
-        import huggingface_hub
-
-        huggingface_hub.login(hf_token)
 
         t0 = time.time()
 
