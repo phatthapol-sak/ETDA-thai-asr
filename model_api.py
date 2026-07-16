@@ -214,6 +214,44 @@ def reduce_noise(audio_data, sr, prop_decrease=0.6, stationary=True):
     import noisereduce as nr
     return nr.reduce_noise(y=audio_data, sr=sr, prop_decrease=prop_decrease, stationary=stationary)
 
+def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True):
+    chunk_len = 60 * sr
+    overlap_len = 2 * sr
+    step = chunk_len - overlap_len
+    
+    out = np.zeros_like(audio_data)
+    window = np.ones(chunk_len, dtype=np.float32)
+    if overlap_len > 0:
+        window[:overlap_len] = np.linspace(0, 1, overlap_len, dtype=np.float32)
+        window[-overlap_len:] = np.linspace(1, 0, overlap_len, dtype=np.float32)
+        
+    start = 0
+    total_samples = len(audio_data)
+    
+    while start < total_samples:
+        end = min(start + chunk_len, total_samples)
+        chunk = audio_data[start:end].copy()
+        
+        try:
+            chunk = dereverberate(chunk, sr)
+            chunk = reduce_noise(chunk, sr, prop_decrease=prop_decrease, stationary=stationary)
+        except Exception as e:
+            log.warning("Chunk processing skipped due to error: %s", e)
+            
+        actual_len = len(chunk)
+        if actual_len == chunk_len:
+            chunk = chunk * window
+        else:
+            w = np.ones(actual_len, dtype=np.float32)
+            if actual_len > overlap_len and start > 0:
+                w[:overlap_len] = np.linspace(0, 1, overlap_len, dtype=np.float32)
+            chunk = chunk * w
+            
+        out[start:end] += chunk
+        start += step
+        
+    return out
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Endpoints
@@ -261,13 +299,10 @@ async def preprocess(
             sr = TARGET_SR
 
         if not skip_preprocess:
-            # Dereverberation
-            audio_data = dereverberate(audio_data, sr)
-            # Noise reduction
-            audio_data = reduce_noise(
-                audio_data, sr,
-                prop_decrease=prop_decrease,
-                stationary=stationary_noise,
+            audio_data = process_audio_chunked(
+                audio_data, sr, 
+                prop_decrease=prop_decrease, 
+                stationary=stationary_noise
             )
 
         # Return as WAV bytes
@@ -500,11 +535,10 @@ async def full_pipeline(
             sr = TARGET_SR
 
         if not skip_preprocess:
-            audio_data = dereverberate(audio_data, sr)
-            audio_data = reduce_noise(
-                audio_data, sr,
-                prop_decrease=prop_decrease,
-                stationary=stationary_noise,
+            audio_data = process_audio_chunked(
+                audio_data, sr, 
+                prop_decrease=prop_decrease, 
+                stationary=stationary_noise
             )
 
         # Save preprocessed to temp
