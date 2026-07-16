@@ -1,0 +1,49 @@
+version: '3.8'
+
+services:
+  # 1. กล่องรันโมเดล AI (พระเอกหลังบ้าน)
+  model-api:
+    build: .
+    container_name: asr_model_api
+    restart: unless-stopped
+    # ❌ สังเกตว่าเราไม่เปิด ports ออกไปข้างนอกเลย มันจะคุยได้แค่ใน Docker ด้วยกันเท่านั้น
+    command: ["uvicorn", "model_api:app", "--host", "0.0.0.0", "--port", "8001"]
+    env_file:
+      - .env
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # 2. กล่องหน้าเว็บ (Gradio)
+  web-ui:
+    build: .
+    container_name: asr_web_ui
+    restart: unless-stopped
+    ports:
+      - "7860:7860" # ✅ เปิดพอร์ตให้คนในบริษัทเข้าหน้าเว็บได้
+    volumes:
+      - ./output:/app/output
+    env_file:
+      - .env
+    command: ["python", "app.py"]
+    depends_on:
+      - model-api   # รอให้โมเดลโหลดเสร็จก่อน ค่อยเปิดหน้าเว็บ
+
+  # 3. กล่องตัวเชื่อม AI Agent (MCP)
+  mcp-server:
+    build: .
+    container_name: asr_mcp_server
+    restart: unless-stopped
+    ports:
+      - "8000:8000" # ✅ เปิดพอร์ตให้ Agent ยิงคำสั่งเข้ามาได้
+    volumes:
+      - ./output:/app/output
+    env_file:
+      - .env
+    command: ["python", "mcp_server.py"]
+    depends_on:
+      - model-api   # รอให้โมเดลโหลดเสร็จก่อน ค่อยเปิดให้ Agent เข้ามา
