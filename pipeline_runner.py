@@ -253,48 +253,118 @@ def run_pipeline(
         vtt_path = run_dir / "transcript.vtt"
         txt_path = run_dir / "transcript.txt"
 
-        # ── Send to Model API ────────────────────────────────────
+        # ── Phase 1: Preprocessing ─────────────────────────────────
+        t_start = time.time()
+        if is_canceled():
+            set_canceled()
+            save_metadata(run_dir, status="canceled")
+            return
+            
         update_state(
-            phase="API Request",
-            progress_message="Sending audio to Model API (Port 8001)...",
+            phase="Preprocessing",
+            progress_message="Sending audio to API for preprocessing...",
             progress_pct=10,
         )
-
+        
         try:
             with open(str(input_path), "rb") as f:
-                api_resp = requests.post(
-                    f"{MODEL_API_URL}/pipeline",
+                pre_resp = requests.post(
+                    f"{MODEL_API_URL}/preprocess",
                     files={"audio": (input_path.name, f)},
                     data={
-                        "batch_size": settings.batch_size,
+                        "run_dir": str(run_dir),
                         "skip_preprocess": str(settings.skip_preprocess).lower(),
                         "prop_decrease": str(settings.prop_decrease),
                         "stationary_noise": str(settings.stationary_noise).lower(),
+                    },
+                    timeout=3600,
+                )
+            pre_resp.raise_for_status()
+            with open(clean_audio, "wb") as f:
+                f.write(pre_resp.content)
+        except requests.exceptions.RequestException as e:
+            detail = getattr(e.response, "text", str(e))[:500] if hasattr(e, "response") else str(e)
+            raise RuntimeError(f"Preprocessing API error: {detail}")
+
+        # ── Phase 2: Diarization ───────────────────────────────────
+        if is_canceled():
+            set_canceled()
+            save_metadata(run_dir, status="canceled")
+            return
+            
+        update_state(
+            phase="Diarization",
+            progress_message="Running speaker diarization on GPU...",
+            progress_pct=30,
+        )
+        
+        try:
+            with open(str(clean_audio), "rb") as f:
+                dia_resp = requests.post(
+                    f"{MODEL_API_URL}/diarize",
+                    files={"audio": (clean_audio.name, f)},
+                    data={
+                        "run_dir": str(run_dir),
                         "min_speakers": str(settings.min_speakers or 0),
                         "max_speakers": str(settings.max_speakers or 0),
                     },
                     timeout=3600,
                 )
-            api_resp.raise_for_status()
-        except requests.ConnectionError:
-            raise RuntimeError(f"Cannot connect to Model API at {MODEL_API_URL}. Is model_api.py running?")
-        except requests.HTTPError as e:
-            detail = api_resp.text[:500] if api_resp.text else str(e)
-            raise RuntimeError(f"Model API error: {detail}")
-        except requests.Timeout:
-            raise RuntimeError("Model API request timed out (3600s).")
+            dia_resp.raise_for_status()
+            segments_json = dia_resp.json().get("segments", [])
+        except requests.exceptions.RequestException as e:
+            detail = getattr(e.response, "text", str(e))[:500] if hasattr(e, "response") else str(e)
+            raise RuntimeError(f"Diarization API error: {detail}")
 
+        if not segments_json:
+            raise RuntimeError("No speaker segments detected.")
+
+        update_state(
+            phase="Diarization",
+            progress_message=f"Diarization complete — {len(segments_json)} segments.",
+            progress_pct=50,
+        )
+
+        # ── Phase 3: ASR ───────────────────────────────────────────
+        if is_canceled():
+            set_canceled()
+            save_metadata(run_dir, status="canceled")
+            return
+            
+        update_state(
+            phase="ASR",
+            progress_message=f"Transcribing {len(segments_json)} segments on GPU...",
+            progress_pct=60,
+        )
+        
+        try:
+            with open(str(clean_audio), "rb") as f:
+                asr_resp = requests.post(
+                    f"{MODEL_API_URL}/transcribe",
+                    files={"audio": (clean_audio.name, f)},
+                    data={
+                        "run_dir": str(run_dir),
+                        "segments": json.dumps(segments_json),
+                        "batch_size": str(settings.batch_size),
+                    },
+                    timeout=3600,
+                )
+            asr_resp.raise_for_status()
+            api_data = asr_resp.json()
+            results = api_data["results"]
+            transcribe_time = api_data.get("elapsed_seconds", 0)
+        except requests.exceptions.RequestException as e:
+            detail = getattr(e.response, "text", str(e))[:500] if hasattr(e, "response") else str(e)
+            raise RuntimeError(f"ASR API error: {detail}")
+        
+        api_total = time.time() - t_start
+        
         # ── Process API Response ─────────────────────────────────
         update_state(
             phase="Output",
             progress_message="API processing complete. Saving outputs...",
             progress_pct=90,
         )
-
-        api_data = api_resp.json()
-        results = api_data["results"]
-        transcribe_time = api_data.get("transcription_seconds", 0)
-        api_total = api_data.get("total_seconds", 0)
         
         # Calculate realtime factor
         if audio_dur and audio_dur > 0 and api_total > 0:

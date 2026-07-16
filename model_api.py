@@ -206,15 +206,17 @@ def resample(audio_data, orig_sr, target_sr):
 def dereverberate(audio_data, sr):
     from nara_wpe.wpe import wpe
     from nara_wpe.utils import stft, istft
-    Y = stft(audio_data[None, :], size=512, shift=128)
-    Z = wpe(Y, taps=10, delay=3, iterations=3, statistics_mode='full').transpose(2, 0, 1)
+    # Transpose to (channels, frequencies, time) before WPE
+    Y = stft(audio_data[None, :], size=512, shift=128).transpose(0, 2, 1)
+    # Transpose back to (channels, time, frequencies) after WPE
+    Z = wpe(Y, taps=10, delay=3, iterations=3, statistics_mode='full').transpose(0, 2, 1)
     return istft(Z, size=512, shift=128)[0]
 
 def reduce_noise(audio_data, sr, prop_decrease=0.6, stationary=True):
     import noisereduce as nr
     return nr.reduce_noise(y=audio_data, sr=sr, prop_decrease=prop_decrease, stationary=stationary)
 
-def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True):
+def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True, run_dir=None):
     import gc
     chunk_len = 30 * sr
     overlap_len = 2 * sr
@@ -230,6 +232,10 @@ def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True):
     total_samples = len(audio_data)
     
     while start < total_samples:
+        if run_dir:
+            pct = 10 + int(20 * (start / total_samples)) # 10 to 30
+            update_job_state(run_dir, progress_message=f"Preprocessing chunk {start//sr}s...", progress_pct=pct)
+            
         end = min(start + chunk_len, total_samples)
         chunk = audio_data[start:end].copy()
         
@@ -239,7 +245,17 @@ def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True):
         except Exception as e:
             log.warning("Chunk processing skipped due to error: %s", e)
             
+        target_len = end - start
         actual_len = len(chunk)
+        
+        # Match lengths perfectly to avoid broadcast errors from istft padding
+        if actual_len > target_len:
+            chunk = chunk[:target_len]
+        elif actual_len < target_len:
+            chunk = np.pad(chunk, (0, target_len - actual_len))
+            
+        actual_len = target_len
+            
         if actual_len == chunk_len:
             chunk = chunk * window
         else:
@@ -256,6 +272,25 @@ def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True):
         
     return out
 
+
+def update_job_state(run_dir: str, phase: str = None, progress_message: str = None, progress_pct: int = None):
+    if not run_dir: return
+    try:
+        state_file = Path(run_dir) / "job_state.json"
+        if state_file.exists():
+            import json
+            with open(state_file, "r", encoding="utf-8") as f:
+                state = json.load(f)
+            if phase is not None:
+                state["phase"] = phase
+            if progress_message is not None:
+                state["progress_message"] = progress_message
+            if progress_pct is not None:
+                state["progress_pct"] = progress_pct
+            with open(state_file, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        log.warning("Failed to update job state: %s", e)
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Endpoints
@@ -289,6 +324,7 @@ async def preprocess(
     prop_decrease: float = Form(0.6),
     stationary_noise: bool = Form(True),
     skip_preprocess: bool = Form(False),
+    run_dir: str = Form(None),
 ):
     """Preprocessing: Load → Resample 16kHz → Dereverberation → Noise Reduction
 
@@ -306,7 +342,8 @@ async def preprocess(
             audio_data = process_audio_chunked(
                 audio_data, sr, 
                 prop_decrease=prop_decrease, 
-                stationary=stationary_noise
+                stationary=stationary_noise,
+                run_dir=run_dir
             )
 
         # Return as WAV bytes
@@ -328,6 +365,7 @@ async def diarize(
     audio: UploadFile = File(...),
     min_speakers: int = Form(0),
     max_speakers: int = Form(0),
+    run_dir: str = Form(None),
 ):
     """Speaker Diarization: รับไฟล์ WAV 16kHz แล้วคืน JSON segments แบ่งผู้พูด
 
@@ -409,6 +447,7 @@ async def transcribe(
     audio: UploadFile = File(...),
     segments: str = Form(...),
     batch_size: int = Form(1),
+    run_dir: str = Form(None),
 ):
     """Thai ASR: รับไฟล์ WAV 16kHz + segments JSON แล้วคืนข้อความถอดเสียง
 
@@ -477,8 +516,11 @@ async def transcribe(
                 "text": text,
             })
 
-            if (idx + 1) % 10 == 0:
+            if (idx + 1) % 5 == 0:
                 log.info("  Progress: %d/%d segments", idx + 1, total_segs)
+                if run_dir:
+                    pct = 60 + int(40 * ((idx+1) / total_segs))
+                    update_job_state(run_dir, progress_message=f"Transcribing {idx+1}/{total_segs} segments...", progress_pct=pct)
 
         elapsed = round(time.time() - t0, 2)
         log.info("Transcription complete: %d segments in %.1fs", len(results), elapsed)
@@ -501,6 +543,7 @@ async def full_pipeline(
     stationary_noise: bool = Form(True),
     min_speakers: int = Form(0),
     max_speakers: int = Form(0),
+    run_dir: str = Form(None),
 ):
     """Full Pipeline: Preprocess → Diarize → ASR ในครั้งเดียว
 
@@ -542,7 +585,8 @@ async def full_pipeline(
             audio_data = process_audio_chunked(
                 audio_data, sr, 
                 prop_decrease=prop_decrease, 
-                stationary=stationary_noise
+                stationary=stationary_noise,
+                run_dir=run_dir
             )
 
         # Save preprocessed to temp
