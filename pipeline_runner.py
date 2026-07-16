@@ -204,10 +204,6 @@ def run_pipeline(
     It updates job_state.json at each phase so both the Web UI and
     MCP server can track progress.
     """
-    import numpy as np
-    import soundfile as sf
-    import torch
-
     from main import (
         PipelineCancelled,
         save_json,
@@ -229,17 +225,6 @@ def run_pipeline(
         input_path = Path(file_path).resolve()
         audio_filename = input_path.name
         
-        if input_path.suffix.lower() == '.mp4':
-            from main import load_audio
-            update_state(
-                phase="Extracting",
-                progress_message="Extracting audio from MP4...",
-                progress_pct=1,
-            )
-            # load_audio extracts it, saves to preprocessed.wav, and deletes original
-            load_audio(input_path, run_dir=run_dir)
-            input_path = run_dir / "preprocessed.wav"
-
         # ── Create metadata.json ───────────────────────────────────
         audio_dur = _get_audio_duration(input_path)
         file_size_bytes = input_path.stat().st_size

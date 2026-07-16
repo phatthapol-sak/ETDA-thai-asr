@@ -181,6 +181,40 @@ def _gpu_cleanup():
         torch.cuda.synchronize()
 
 
+# ── Audio Processing Utilities ──
+def load_audio(file_path: str):
+    import subprocess
+    import tempfile
+    p = Path(file_path)
+    if p.suffix.lower() in [".mp4", ".mkv", ".mov", ".m4a"]:
+        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        tmp.close()
+        subprocess.run([
+            "ffmpeg", "-y", "-i", str(p),
+            "-ac", "1", "-ar", "16000", "-vn", tmp.name
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        audio, sr = sf.read(tmp.name, dtype="float32")
+        Path(tmp.name).unlink(missing_ok=True)
+        return audio, sr
+    else:
+        return sf.read(file_path, dtype="float32")
+
+def resample(audio_data, orig_sr, target_sr):
+    import librosa
+    return librosa.resample(y=audio_data, orig_sr=orig_sr, target_sr=target_sr)
+
+def dereverberate(audio_data, sr):
+    from nara_wpe.wpe import wpe
+    from nara_wpe.utils import stft, istft
+    Y = stft(audio_data[None, :], size=512, shift=128)
+    Z = wpe(Y, taps=10, delay=3, iterations=3, statistics_mode='full').transpose(2, 0, 1)
+    return istft(Z, size=512, shift=128)[0]
+
+def reduce_noise(audio_data, sr, prop_decrease=0.6, stationary=True):
+    import noisereduce as nr
+    return nr.reduce_noise(y=audio_data, sr=sr, prop_decrease=prop_decrease, stationary=stationary)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Endpoints
 # ═══════════════════════════════════════════════════════════════════════════
@@ -220,8 +254,6 @@ async def preprocess(
     """
     tmp_path = _save_upload_to_temp(audio)
     try:
-        from main import load_audio, resample, dereverberate, reduce_noise
-
         # Load & resample
         audio_data, sr = load_audio(str(tmp_path))
         if sr != TARGET_SR:
@@ -461,8 +493,6 @@ async def full_pipeline(
         # ── Phase 1: Preprocess ───────────────────────────────────────
         t0 = time.time()
         log.info("📦 Phase 1: Preprocessing…")
-
-        from main import load_audio, resample, dereverberate, reduce_noise
 
         audio_data, sr = load_audio(str(tmp_path))
         if sr != TARGET_SR:
