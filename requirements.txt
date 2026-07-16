@@ -33,6 +33,10 @@ gradio>=4.27.0
 # ── MCP Server ─────────────────────────────────────────────────────────────
 mcp[cli]>=1.0.0
 
+# ── Model API (FastAPI microservice) ──────────────────────────────────────
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+
 # ── LLM / Summarizer ──────────────────────────────────────────────────────
 openai>=1.30.0
 python-docx>=1.1.0
@@ -41,3 +45,4 @@ python-docx>=1.1.0
 python-dotenv>=1.0.0
 tqdm>=4.66.0
 numpy>=1.24.0,<2.0.0
+requests>=2.31.0
