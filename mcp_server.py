@@ -672,7 +672,7 @@ if __name__ == "__main__":
     print("\nAvailable tools:")
     print("  • upload_audio        — Upload base64 encoded audio/video file")
     print("  • start_transcription — Start from local file path")
-    print("  • transcribe_youtube  — Download from YouTube URL & transcribe")
+    print("  • transcribe_url      — Download from Any URL & transcribe")
     print("  • check_status        — Monitor job progress")
     print("  • cancel_job          — Stop running job")
     print("  • list_history        — View all past runs")
