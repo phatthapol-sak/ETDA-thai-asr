@@ -61,7 +61,7 @@
 │         └─────────────────────┘                                │
 │                                                                 │
 │  ┌─────────────┐   ┌───────────────┐   ┌────────────────────┐  │
-│  │ job_state.py│   │download_rapid │   │  summarizer.py     │  │
+│  │ job_state.py│   │downloader │   │  summarizer.py     │  │
 │  │ (IPC State) │   │  .py (YT DL)  │   │  (LLM Summarize)  │  │
 │  └─────────────┘   └───────────────┘   └────────────────────┘  │
 └─────────────────────────────────────────────────────────────────┘
@@ -70,7 +70,7 @@
 ### Data Flow:
 ```
 Input Audio/YouTube URL
-    → download_rapid.py (YouTube only, via RapidAPI)
+    → downloader.py (Universal Downloader for YouTube, GDrive, Facebook, TikTok)
     → pipeline_runner.py: Sends HTTP POST to model_api.py
     → model_api.py: Preprocess → Diarization → ASR (All on GPU)
     → pipeline_runner.py: Receives JSON → save_json/srt/vtt/txt()
@@ -201,7 +201,7 @@ class PipelineSettings:
 |------|---------|
 | `upload_audio(file_name, file_base64, ...)` | รับไฟล์ base64 → save → start pipeline |
 | `start_transcription(file_path, ...)` | เริ่ม pipeline จาก local file path |
-| `transcribe_youtube(youtube_url, ...)` | ดาวน์โหลดเสียงจาก YouTube URL → แปลงเป็น WAV → start pipeline |
+| `transcribe_url(url, ...)` | ดาวน์โหลดวิดีโอ/เสียงจาก URL (YouTube, FB, TikTok, IG, Twitter, GDrive) → แปลงเป็น WAV → start pipeline |
 | `check_status()` | เช็คสถานะ: status, phase, progress, error |
 | `cancel_job()` | ยกเลิก job ที่กำลังรัน |
 | `list_history(limit=20)` | แสดงรายการ jobs ทั้งหมด |
@@ -244,7 +244,7 @@ class PipelineSettings:
 **ขั้นตอนและ Routing:**
 1. **YouTube (RapidAPI):** ตรวจจับ `youtube.com` / `youtu.be` → ดึง Video ID → เรียก RapidAPI ดาวน์โหลดเป็น .mp3
 2. **Google Drive:** ตรวจจับ `drive.google.com` → โหลดผ่านไลบรารี `gdown`
-3. **Social Media (FB, TikTok, X, IG):** มี Placeholder เตรียมรับ API เสริมในอนาคต
+3. **Social Media (FB, TikTok, X, IG):** ใช้ `yt-dlp` (สำหรับ TikTok มีการฟิลเตอร์ `H.264` เพื่อแก้บั๊กเสียงหายใน `H.265` และแปลงเสียงเป็น `AAC` สำหรับรองรับ browser playback)
 4. **Direct Link:** ใช้ `requests.get` โหลดตรงลงเครื่องแบบ Streaming
 
 **Environment Variable:**
@@ -308,7 +308,7 @@ ETDA-thai-asr-pipeline/
 ├── job_state.py            # 📡 Thread-safe IPC State Manager
 ├── app.py                  # 🖥️ Gradio Web UI (port 7860)
 ├── mcp_server.py           # 🤖 MCP Server for AI Agents (port 8000)
-├── download_rapid.py       # 📥 YouTube Downloader via RapidAPI
+├── downloader.py           # 📥 Universal Downloader (YouTube, GDrive, Facebook, TikTok)
 ├── summarizer.py           # 📝 LLM Summarizer (12 preset tasks)
 │
 └── output/                 # ผลลัพธ์ทั้งหมด (gitignored)
@@ -341,7 +341,7 @@ main.py ← (runtime import) ← pipeline_runner.py
                             │                │
                             ├── subprocess ──┤
                             │                │
-                    download_rapid.py   summarizer.py
+                    downloader.py   summarizer.py
                     
 job_state.py ← (imported by) ← app.py, mcp_server.py, pipeline_runner.py
 
@@ -357,7 +357,7 @@ job_state.py ← (imported by) ← app.py, mcp_server.py, pipeline_runner.py
 | `HF_TOKEN` | pipeline_runner.py, main.py | ✅ ต้องมี | Hugging Face token สำหรับ download pyannote model |
 | `OPENAI_API_KEY` | summarizer.py | ✅ ต้องมี (ถ้าใช้ summarizer) | OpenAI API key |
 | `OPENAI_API_BASE` | summarizer.py | ❌ optional | Custom LLM endpoint (default: `https://api.openai.com/v1`) |
-| `RAPIDAPI_KEY` | download_rapid.py | ✅ ต้องมี (ถ้าใช้ YouTube download) | RapidAPI key สำหรับ YouTube downloader |
+| `RAPIDAPI_KEY` | downloader.py | ✅ ต้องมี (ถ้าใช้ YouTube download) | RapidAPI key สำหรับ YouTube downloader |
 
 ---
 
@@ -395,7 +395,7 @@ python main.py input.wav -o output_dir/
 python summarizer.py --run-dir output/runs/run_XXXXXXXX_XXXXXX --tasks all
 
 # YouTube Download (standalone)
-python download_rapid.py "https://youtube.com/watch?v=XXXXXXXXXXX" -o output.wav
+python downloader.py "https://youtube.com/watch?v=XXXXXXXXXXX" -o output.wav
 ```
 
 ---
@@ -445,7 +445,7 @@ The system has been refactored from a monolithic script to a **decoupled microse
 | Issue | ตำแหน่ง | รายละเอียด |
 |-------|---------|------------|
 | NameError ใน CLI mode | `main.py` line 771-772 | `json_path`, `srt_path` ไม่ได้ define ใน `main()` — crash ถ้ารัน `python main.py` โดยตรง |
-| README filename mismatch | `README.md` | อ้างถึง `download_yt.py` แต่ไฟล์จริงชื่อ `download_rapid.py` |
+| (Resolved) README mismatch | `README.md` | แก้ไขชื่อไฟล์เป็น `downloader.py` ตรงกันหมดแล้ว |
 | README output format overclaim | `README.md` | อ้าง .xlsx, .pptx, .canvas, .png แต่ summarizer จริงสร้างแค่ .md + .docx |
 | install.cmd ไม่เกี่ยว | `install.cmd` | เป็น installer ของ Antigravity CLI ไม่เกี่ยวกับ ASR pipeline |
 
@@ -495,7 +495,7 @@ The system has been refactored from a monolithic script to a **decoupled microse
 เชื่อมต่อ MCP Server ที่ `http://localhost:8000/sse` (SSE transport)
 
 **Workflow ทั่วไป:**
-1. `upload_audio` หรือ `start_transcription` หรือ `transcribe_youtube` → เริ่ม pipeline
+1. `upload_audio` หรือ `start_transcription` หรือ `transcribe_url` → เริ่ม pipeline
 2. `check_status` → poll จนเสร็จ
 3. `get_transcript(format="srt")` → อ่าน transcript
 4. `summarize_run(tasks=["executive_summary", "action_items"])` → สร้างสรุป

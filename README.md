@@ -40,7 +40,7 @@ Optimised for **NVIDIA GPUs** with CUDA support (RTX 30/40/50 series, CUDA 12.x,
 ├── pipeline_runner.py   # Shared background pipeline executor via HTTP
 ├── job_state.py         # File-based IPC state manager
 ├── summarizer.py        # LLM post-processing (Phase 5, modular --tasks)
-├── downloader.py        # Helper: Universal Downloader (YouTube, GDrive, Direct Link)
+├── downloader.py        # Helper: Universal Downloader (YouTube, GDrive, Direct Link, Facebook, TikTok)
 ├── docker-compose.yml   # Docker deployment configuration
 ├── Dockerfile           # Docker image definition
 ├── requirements.txt     # Pinned Python dependencies
@@ -150,7 +150,7 @@ python summarizer.py --run-dir output/runs/run_YYYYMMDD_HHMMSS/ --tasks action_i
 
 ### Web UI (Enterprise Mode)
 
-Provides a clean, centralized web form layout with history tracking, job detail views, and a single-job concurrency lock to prevent OOM errors.
+Provides a clean, centralized web form layout with history tracking, job detail views (including an embedded Video Player in Quick View for .mp4 inputs), and a single-job concurrency lock to prevent OOM errors.
 
 ```bash
 python app.py
@@ -163,7 +163,7 @@ python app.py
 ```bash
 python mcp_server.py
 # SSE endpoint at http://0.0.0.0:8000/sse
-# Tools: start_transcription, check_status, cancel_job, get_results, list_history
+# Tools: start_transcription, check_status, cancel_job, get_results, list_history, transcribe_url (YouTube, Facebook, TikTok, Instagram, Twitter, GDrive)
 ```
 
 ### Full CLI reference
@@ -200,10 +200,10 @@ Available tasks:
   next_agenda (.md)       faq (.md)               mindmap (.canvas+.png)
 ```
 
-#### `download_yt.py`
+#### `downloader.py`
 
 ```
-usage: download_yt.py [-h] [-o OUTPUT] url
+usage: downloader.py [-h] [-o OUTPUT] url
 
 positional arguments:
   url                   YouTube video URL.
@@ -216,7 +216,7 @@ options:
 
 ```bash
 # Download audio from YouTube
-python download_yt.py "https://youtube.com/watch?v=XXXX"
+python downloader.py "https://youtube.com/watch?v=XXXX" -o output/uploads/
 
 # Full pipeline (CLI)
 python main.py test_audio.wav -o output/ --batch-size 4
