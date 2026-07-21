@@ -101,6 +101,26 @@ def _format_meta(meta: dict, run_id: str) -> str:
     return "\n".join(lines)
 
 
+
+def _create_settings(
+    batch_size: int = 1,
+    skip_preprocess: bool = False,
+    prop_decrease: float = 0.6,
+    stationary_noise: bool = True,
+    min_speakers: int = 0,
+    max_speakers: int = 0,
+) -> PipelineSettings:
+    """Create PipelineSettings with standard parameter mapping."""
+    return PipelineSettings(
+        batch_size=batch_size,
+        skip_preprocess=skip_preprocess,
+        prop_decrease=prop_decrease,
+        stationary_noise=stationary_noise,
+        min_speakers=min_speakers if min_speakers > 0 else None,
+        max_speakers=max_speakers if max_speakers > 0 else None,
+    )
+
+
 # ── MCP Tools ──────────────────────────────────────────────────────────────
 
 @mcp.tool()
@@ -152,13 +172,13 @@ def upload_audio(
         return f"Error: Failed to save file: {e}"
 
     # Start pipeline
-    settings = PipelineSettings(
+    settings = _create_settings(
         batch_size=batch_size,
         skip_preprocess=skip_preprocess,
         prop_decrease=prop_decrease,
         stationary_noise=stationary_noise,
-        min_speakers=min_speakers if min_speakers > 0 else None,
-        max_speakers=max_speakers if max_speakers > 0 else None,
+        min_speakers=min_speakers,
+        max_speakers=max_speakers,
     )
 
     start_pipeline_thread(file_path=str(save_path), settings=settings, owner="mcp")
@@ -201,16 +221,22 @@ def start_transcription(
 
     set_started("Starting transcription...")
 
+    # Security: Validate file path is within allowed directories
+    resolved_path = Path(file_path).resolve()
+    allowed_dirs = [UPLOADS_DIR.resolve(), RUNS_DIR.resolve(), Path.cwd().resolve()]
+    if not any(resolved_path == d or d in resolved_path.parents for d in allowed_dirs):
+        return "Error: Access denied. File path must be within the project workspace."
+
     if not Path(file_path).is_file():
         return f"Error: File not found: {file_path}"
 
-    settings = PipelineSettings(
+    settings = _create_settings(
         batch_size=batch_size,
         skip_preprocess=skip_preprocess,
         prop_decrease=prop_decrease,
         stationary_noise=stationary_noise,
-        min_speakers=min_speakers if min_speakers > 0 else None,
-        max_speakers=max_speakers if max_speakers > 0 else None,
+        min_speakers=min_speakers,
+        max_speakers=max_speakers,
     )
 
     start_pipeline_thread(file_path=file_path, settings=settings, owner="mcp")
@@ -261,7 +287,7 @@ def transcribe_url(
     ensure_dirs()
     try:
         result = subprocess.run(
-            [sys.executable, "downloader.py", target_url, "-o", str(UPLOADS_DIR)],
+            [sys.executable, "downloader.py", "-o", str(UPLOADS_DIR), "--", target_url],
             capture_output=True, text=True, check=True,
         )
     except subprocess.CalledProcessError as e:
@@ -295,13 +321,13 @@ def transcribe_url(
                 f"Subprocess stdout:\n{result.stdout[-500:] if result.stdout else '(empty)'}")
 
     # Start pipeline
-    settings = PipelineSettings(
+    settings = _create_settings(
         batch_size=batch_size,
         skip_preprocess=skip_preprocess,
         prop_decrease=prop_decrease,
         stationary_noise=stationary_noise,
-        min_speakers=min_speakers if min_speakers > 0 else None,
-        max_speakers=max_speakers if max_speakers > 0 else None,
+        min_speakers=min_speakers,
+        max_speakers=max_speakers,
     )
 
     start_pipeline_thread(
@@ -399,20 +425,20 @@ def list_history(limit: int = 20) -> str:
     jobs = jobs[:limit]
 
     lines = [f"Found {len(jobs)} run(s) (showing up to {limit}):\n"]
-    for i, j in enumerate(jobs, 1):
+    for i, job in enumerate(jobs, 1):
         status_icon = {
             "completed": "✅",
             "processing": "🔄",
             "error": "❌",
             "canceled": "🟡",
-        }.get(j.get("status", ""), "❓")
+        }.get(job.get("status", ""), "❓")
 
         lines.append(
-            f"{i:2d}. {status_icon} {j.get('job_id', '—')}\n"
-            f"     File     : {j.get('audio_filename', '—')}\n"
-            f"     Duration : {j.get('audio_duration', '—')}\n"
-            f"     Created  : {j.get('created_at', '—')}\n"
-            f"     Status   : {j.get('status', '—')}\n"
+            f"{i:2d}. {status_icon} {job.get('job_id', '—')}\n"
+            f"     File     : {job.get('audio_filename', '—')}\n"
+            f"     Duration : {job.get('audio_duration', '—')}\n"
+            f"     Created  : {job.get('created_at', '—')}\n"
+            f"     Status   : {job.get('status', '—')}\n"
         )
 
     return "\n".join(lines)
@@ -466,13 +492,13 @@ def get_run_details(run_id: str) -> str:
 
 
 @mcp.tool()
-def get_transcript(run_id: str = "", format: str = "srt", max_segments: int = 50) -> str:
+def get_transcript(run_id: str = "", output_format: str = "srt", max_segments: int = 50) -> str:
     """Get the transcript of a completed run.
 
     Args:
-        run_id      : Run ID (e.g. 'run_20260701_071800'). Leave empty for the latest run.
-        format      : Output format — 'srt' (subtitles), 'txt' (plain text), or 'json' (raw).
-        max_segments: Maximum number of segments to return for json/srt (default: 50).
+        run_id       : Run ID (e.g. 'run_20260701_071800'). Leave empty for the latest run.
+        output_format: Output format — 'srt' (subtitles), 'txt' (plain text), or 'json' (raw).
+        max_segments : Maximum number of segments to return for json/srt (default: 50).
 
     Returns:
         The transcript content in the requested format.
@@ -493,7 +519,7 @@ def get_transcript(run_id: str = "", format: str = "srt", max_segments: int = 50
     if not run_dir.is_dir():
         return f"Error: Run directory not found: {run_dir}"
 
-    if format == "srt":
+    if output_format == "srt":
         srt_path = run_dir / "transcript.srt"
         if not srt_path.is_file():
             return "No SRT transcript available for this run."
@@ -505,7 +531,7 @@ def get_transcript(run_id: str = "", format: str = "srt", max_segments: int = 50
             content += f"\n\n... (showing {max_segments} of {len(lines)} segments)"
         return content
 
-    elif format == "txt":
+    elif output_format == "txt":
         txt_path = run_dir / "transcript.txt"
         if txt_path.is_file():
             return txt_path.read_text(encoding="utf-8")
@@ -517,7 +543,7 @@ def get_transcript(run_id: str = "", format: str = "srt", max_segments: int = 50
             data = json.load(f)
         return " ".join(seg.get("text", "") for seg in data if isinstance(seg, dict))
 
-    elif format == "json":
+    elif output_format == "json":
         json_path = run_dir / "transcript.json"
         if not json_path.is_file():
             return "No JSON transcript available for this run."
@@ -531,7 +557,7 @@ def get_transcript(run_id: str = "", format: str = "srt", max_segments: int = 50
         return result
 
     else:
-        return f"Error: Unknown format '{format}'. Use 'srt', 'txt', or 'json'."
+        return f"Error: Unknown format '{output_format}'. Use 'srt', 'txt', or 'json'."
 
 
 @mcp.tool()

@@ -83,27 +83,38 @@ ASR_MODEL = "nectec/Pathumma-whisper-th-large-v3"
 MIN_SEGMENT_DURATION = 0.3
 MAX_SEGMENT_DURATION = 25.0
 
-# ── Global model holders ─────────────────────────────────────────────────
+# ── Global model holders ─────────────────────────────────────────────────────
 asr_pipe = None
+dia_pipeline = None
 models_loaded = False
+_gpu_lock = __import__('threading').Lock()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 # FastAPI App
 # ═══════════════════════════════════════════════════════════════════════════
 
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI):
+    """Modern lifespan handler for startup/shutdown."""
+    await load_models()
+    yield
+    _gpu_cleanup()
+
 app = FastAPI(
     title="Thai ASR Model API",
     description="GPU Inference Server for Thai ASR & Speaker Diarization",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 
 # ── Startup: Pre-load ASR model ──────────────────────────────────────────
-@app.on_event("startup")
 async def load_models():
-    """โหลดโมเดล ASR ไว้บน GPU ตั้งแต่เริ่มต้น เพื่อลดเวลารอของ request แรก"""
-    global asr_pipe, models_loaded
+    """โหลดโมเดล ASR และ Diarization ไว้บน GPU ตั้งแต่เริ่มต้น"""
+    global asr_pipe, dia_pipeline, models_loaded
 
     hf_token = os.environ.get("HF_TOKEN", "")
     if not hf_token:
@@ -112,29 +123,34 @@ async def load_models():
 
     try:
         from transformers import pipeline as hf_pipeline
+        from pyannote.audio import Pipeline as PyannotePipeline
+        import huggingface_hub
+        huggingface_hub.login(hf_token)
 
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-            dtype = torch.bfloat16
-            dtype_name = "bfloat16"
-        else:
-            dtype = torch.float16
-            dtype_name = "float16"
+        dtype = torch.float16 if torch.cuda.is_available() else torch.float32
 
-        log.info("🚀 Loading ASR model: %s (dtype=%s, device=%s)", ASR_MODEL, dtype_name, device)
+        log.info("🚀 Loading ASR model: %s", ASR_MODEL)
         asr_pipe = hf_pipeline(
             task="automatic-speech-recognition",
             model=ASR_MODEL,
             torch_dtype=dtype,
             device=device,
             token=hf_token,
-            model_kwargs={"attn_implementation": "sdpa"},
         )
+
+        log.info("🚀 Loading Diarization model: %s", DIARIZATION_MODEL)
+        dia_pipeline = PyannotePipeline.from_pretrained(
+            DIARIZATION_MODEL,
+            use_auth_token=hf_token,
+        )
+        dia_pipeline.to(torch.device(device))
+
         models_loaded = True
-        log.info("✅ ASR model loaded and ready!")
+        log.info("✅ All models loaded and ready!")
 
     except Exception as e:
-        log.error("❌ Failed to load ASR model: %s", e)
+        log.error("❌ Failed to load models: %s", e)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -143,11 +159,11 @@ async def load_models():
 
 def _save_upload_to_temp(upload: UploadFile) -> Path:
     """บันทึก UploadFile ลง temp file แล้วคืน Path"""
+    import shutil as _shutil
     suffix = Path(upload.filename or "audio.wav").suffix or ".wav"
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-    content = upload.file.read()
-    tmp.write(content)
-    tmp.close()
+    with tmp as buffer:
+        _shutil.copyfileobj(upload.file, buffer)
     return Path(tmp.name)
 
 
@@ -217,11 +233,11 @@ def dereverberate(audio_data, sr):
     Z = wpe(Y, taps=10, delay=3, iterations=3, statistics_mode='full').transpose(0, 2, 1)
     return istft(Z, size=512, shift=128)[0]
 
-def reduce_noise(audio_data, sr, prop_decrease=0.6, stationary=True):
+def reduce_noise(audio_data: np.ndarray, sr: int, prop_decrease: float = 0.6, stationary: bool = True) -> np.ndarray:
     import noisereduce as nr
     return nr.reduce_noise(y=audio_data, sr=sr, prop_decrease=prop_decrease, stationary=stationary)
 
-def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True, run_dir=None):
+def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float = 0.6, stationary: bool = True, run_dir: str | None = None) -> np.ndarray:
     import gc
     chunk_len = 30 * sr
     overlap_len = 2 * sr
@@ -239,7 +255,7 @@ def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True, ru
     while start < total_samples:
         if run_dir:
             pct = 10 + int(20 * (start / total_samples)) # 10 to 30
-            update_job_state(run_dir, progress_message=f"Preprocessing chunk {start//sr}s...", progress_pct=pct)
+            log.info("Preprocessing chunk %ds... (%d%%)", start // sr, pct)
             
         end = min(start + chunk_len, total_samples)
         chunk = audio_data[start:end].copy()
@@ -273,36 +289,18 @@ def process_audio_chunked(audio_data, sr, prop_decrease=0.6, stationary=True, ru
         start += step
         
         del chunk
-        gc.collect()
-        
+    
+    gc.collect()
     return out
 
 
-def update_job_state(run_dir: str, phase: str = None, progress_message: str = None, progress_pct: int = None):
-    if not run_dir: return
-    try:
-        state_file = Path(run_dir) / "job_state.json"
-        if state_file.exists():
-            import json
-            with open(state_file, "r", encoding="utf-8") as f:
-                state = json.load(f)
-            if phase is not None:
-                state["phase"] = phase
-            if progress_message is not None:
-                state["progress_message"] = progress_message
-            if progress_pct is not None:
-                state["progress_pct"] = progress_pct
-            with open(state_file, "w", encoding="utf-8") as f:
-                json.dump(state, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        log.warning("Failed to update job state: %s", e)
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Endpoints
 # ═══════════════════════════════════════════════════════════════════════════
 
 @app.get("/health")
-async def health():
+def health():
     """Health check — ดูสถานะ GPU และโมเดล"""
     gpu_info = {}
     if torch.cuda.is_available():
@@ -324,7 +322,7 @@ async def health():
 
 
 @app.post("/preprocess")
-async def preprocess(
+def preprocess(
     audio: UploadFile = File(...),
     prop_decrease: float = Form(0.6),
     stationary_noise: bool = Form(True),
@@ -366,7 +364,7 @@ async def preprocess(
 
 
 @app.post("/diarize")
-async def diarize(
+def diarize(
     audio: UploadFile = File(...),
     min_speakers: int = Form(0),
     max_speakers: int = Form(0),
@@ -382,27 +380,14 @@ async def diarize(
             "elapsed_seconds": 12.5
         }
     """
-    hf_token = os.environ.get("HF_TOKEN", "")
-    if not hf_token:
-        raise HTTPException(status_code=500, detail="HF_TOKEN is not configured.")
+    if dia_pipeline is None:
+        raise HTTPException(status_code=503, detail="Diarization model is not loaded yet.")
 
     tmp_path = _save_upload_to_temp(audio)
     try:
-        from pyannote.audio import Pipeline as PyannotePipeline
         from pyannote.audio.pipelines.utils.hook import ProgressHook
 
         t0 = time.time()
-
-        log.info("Loading diarization model: %s", DIARIZATION_MODEL)
-        pipeline = PyannotePipeline.from_pretrained(
-            DIARIZATION_MODEL,
-            use_auth_token=hf_token,
-        )
-        if pipeline is None:
-            raise HTTPException(status_code=500, detail="Failed to load pyannote pipeline.")
-
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        pipeline.to(device)
 
         pipe_kwargs: dict = {}
         if min_speakers > 0:
@@ -411,8 +396,9 @@ async def diarize(
             pipe_kwargs["max_speakers"] = max_speakers
 
         log.info("Running diarization…")
-        with ProgressHook() as hook:
-            diarization = pipeline(str(tmp_path), hook=hook, **pipe_kwargs)
+        with _gpu_lock:
+            with ProgressHook() as hook:
+                diarization = dia_pipeline(str(tmp_path), hook=hook, **pipe_kwargs)
 
         # Extract segments
         segments: list[dict] = []
@@ -430,10 +416,6 @@ async def diarize(
         elapsed = round(time.time() - t0, 2)
         log.info("Diarization complete: %d segments, %d speakers (%.1fs)", len(segments), num_speakers, elapsed)
 
-        # Cleanup diarization model from GPU
-        del pipeline, diarization
-        _gpu_cleanup()
-
         return {
             "segments": segments,
             "num_speakers": num_speakers,
@@ -445,7 +427,7 @@ async def diarize(
 
 
 @app.post("/transcribe")
-async def transcribe(
+def transcribe(
     audio: UploadFile = File(...),
     segments: str = Form(...),
     batch_size: int = Form(1),
@@ -520,9 +502,6 @@ async def transcribe(
 
             if (idx + 1) % 5 == 0:
                 log.info("  Progress: %d/%d segments", idx + 1, total_segs)
-                if run_dir:
-                    pct = 60 + int(40 * ((idx+1) / total_segs))
-                    update_job_state(run_dir, progress_message=f"Transcribing {idx+1}/{total_segs} segments...", progress_pct=pct)
 
         elapsed = round(time.time() - t0, 2)
         log.info("Transcription complete: %d segments in %.1fs", len(results), elapsed)
@@ -537,7 +516,7 @@ async def transcribe(
 
 
 @app.post("/pipeline")
-async def full_pipeline(
+def full_pipeline(
     audio: UploadFile = File(...),
     batch_size: int = Form(1),
     skip_preprocess: bool = Form(False),
@@ -592,7 +571,9 @@ async def full_pipeline(
             )
 
         # Save preprocessed to temp
-        preprocessed_path = Path(tempfile.mktemp(suffix=".wav"))
+        _tmp_pre = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
+        _tmp_pre.close()
+        preprocessed_path = Path(_tmp_pre.name)
         sf.write(str(preprocessed_path), audio_data, sr, subtype="PCM_16")
         t_preprocess = round(time.time() - t0, 2)
         log.info("✅ Preprocessing done (%.1fs)", t_preprocess)
@@ -601,17 +582,10 @@ async def full_pipeline(
         t0 = time.time()
         log.info("🎙️ Phase 2: Speaker Diarization…")
 
-        from pyannote.audio import Pipeline as PyannotePipeline
-        from pyannote.audio.pipelines.utils.hook import ProgressHook
-        import huggingface_hub
-        huggingface_hub.login(hf_token)
+        if dia_pipeline is None:
+            raise HTTPException(status_code=503, detail="Diarization model is not loaded yet.")
 
-        dia_pipeline = PyannotePipeline.from_pretrained(
-            DIARIZATION_MODEL,
-            use_auth_token=hf_token,
-        )
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        dia_pipeline.to(device)
+        from pyannote.audio.pipelines.utils.hook import ProgressHook
 
         pipe_kwargs: dict = {}
         if min_speakers > 0:
@@ -619,8 +593,9 @@ async def full_pipeline(
         if max_speakers > 0:
             pipe_kwargs["max_speakers"] = max_speakers
 
-        with ProgressHook() as hook:
-            diarization = dia_pipeline(str(preprocessed_path), hook=hook, **pipe_kwargs)
+        with _gpu_lock:
+            with ProgressHook() as hook:
+                diarization = dia_pipeline(str(preprocessed_path), hook=hook, **pipe_kwargs)
 
         segments: list[dict] = []
         for turn, _, speaker in diarization.itertracks(yield_label=True):
@@ -634,8 +609,8 @@ async def full_pipeline(
 
         num_speakers = len({s["speaker"] for s in segments})
 
-        # Cleanup diarization from GPU
-        del dia_pipeline, diarization
+        # Cleanup diarization intermediate results from GPU
+        del diarization
         _gpu_cleanup()
 
         t_diarize = round(time.time() - t0, 2)

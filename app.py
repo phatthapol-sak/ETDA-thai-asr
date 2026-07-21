@@ -11,11 +11,16 @@ Refactored for correctness and responsiveness:
 
 from __future__ import annotations
 
+import base64
+import html as html_mod
+import json
+import os
 import re
 import sys
 import shutil
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -38,6 +43,7 @@ from pipeline_runner import (
 # Constants
 # ═══════════════════════════════════════════════════════════════════════════
 
+_SCRIPT_DIR = Path(__file__).parent.resolve()
 HISTORY_HEADERS = ["File Name", "Model", "Status", "Audio Duration", "Created At"]
 
 _STATUS_ICONS = {
@@ -137,7 +143,7 @@ def start_processing(
                gr.update(visible=True), "", "", None)
         try:
             result = subprocess.run(
-                [sys.executable, "downloader.py", url, "-o", str(UPLOADS_DIR)],
+                [sys.executable, str(_SCRIPT_DIR / "downloader.py"), "-o", str(UPLOADS_DIR), "--", url],
                 capture_output=True, text=True, check=True,
             )
             stable_path = next(
@@ -159,7 +165,7 @@ def start_processing(
             source_meta = {}
             if meta_json_str:
                 try:
-                    import json
+
                     source_meta = json.loads(meta_json_str)
                 except Exception:
                     pass
@@ -220,7 +226,12 @@ def start_processing(
            gr.update(visible=True), "", "", None)
 
     # ── Poll loop ─────────────────────────────────────────────────────────
+    max_poll_seconds = 7200  # 2 hours max
+    poll_start = time.time()
     while True:
+        if time.time() - poll_start > max_poll_seconds:
+            yield _err("Pipeline timed out after 2 hours. Check server logs.")
+            return
         time.sleep(1.0)
         state  = read_state()
         status = state.get("status", "idle")
@@ -230,8 +241,8 @@ def start_processing(
         md     = _status_md(status, phase, msg, pct)
 
         if status == "completed":
-            j, s, a = _load_results(state.get("run_dir", ""))
-            yield md, gr.update(visible=True), j, s, a
+            json_data, srt_data, audio_path = _load_results(state.get("run_dir", ""))
+            yield md, gr.update(visible=True), json_data, srt_data, audio_path
             return
         elif status in ("error", "canceled"):
             yield md, gr.update(visible=True), "", "", None
@@ -335,7 +346,7 @@ def view_job_details(evt: gr.SelectData):
     completed = meta.get("completed_at")
     if created and completed and created != "—" and completed != "—":
         try:
-            from datetime import datetime
+
             fmt = "%Y-%m-%d %H:%M:%S"
             t1 = datetime.strptime(created, fmt)
             t2 = datetime.strptime(completed, fmt)
@@ -360,7 +371,7 @@ def view_job_details(evt: gr.SelectData):
 
     # ── Download links ──
     dl_links = []
-    import base64
+
     for label, fname, color, mime in [
         ("📄 TXT", "transcript.txt", "#3b82f6", "text/plain"),
         ("📝 SRT", "transcript.srt", "#8b5cf6", "text/plain"),
@@ -384,7 +395,7 @@ def view_job_details(evt: gr.SelectData):
     dl_bar = "".join(dl_links) if dl_links else ""
 
     # ── SRT transcript ──
-    import html as html_mod
+
     srt_escaped = html_mod.escape(srt_text) if srt_text else "<em style='color:#9ca3af'>No transcript available</em>"
 
     # ── Header with inline download buttons ──
@@ -466,7 +477,7 @@ def run_ai_summarizer(run_id, selected_tasks, custom_prompt):
         yield gr.update(visible=True, value=_status_md("error", "Error", "Select at least one task or enter a custom prompt.", 0))
         return
 
-    cmd = [sys.executable, "summarizer.py", "--run-dir", str(RUNS_DIR / run_id)]
+    cmd = [sys.executable, str(_SCRIPT_DIR / "summarizer.py"), "--run-dir", str(RUNS_DIR / run_id)]
     if selected_tasks:
         cmd += ["--tasks", ",".join(selected_tasks)]
     if (custom_prompt or "").strip():
@@ -712,7 +723,7 @@ if __name__ == "__main__":
     demo.launch(
         server_name="0.0.0.0",
         server_port=7860,
-        share=True,
+        share=os.getenv("GRADIO_SHARE", "false").lower() == "true",
         show_error=True,
         allowed_paths=[str(RUNS_DIR.resolve()), str(UPLOADS_DIR.resolve())],
         theme=gr.themes.Monochrome(

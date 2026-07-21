@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y \
     python3-pip \
     ffmpeg \
     git \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
 # บังคับให้คำสั่ง python ชี้ไปที่ python3.10
@@ -32,5 +33,9 @@ COPY . .
 # สร้างโฟลเดอร์ output เตรียมไว้ให้ระบบเซฟไฟล์
 RUN mkdir -p output/runs output/uploads
 
-# เปิดประตูพอร์ต 7860 (สำหรับหน้าเว็บ) และ 8000 (สำหรับ API)
-EXPOSE 7860 8000
+# สร้าง user ที่ไม่ใช่ root เพื่อความปลอดภัย
+RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+USER appuser
+
+# เปิดประตูพอร์ต 7860 (สำหรับหน้าเว็บ) และ 8000 (สำหรับ MCP) และ 8002 (สำหรับ API)
+EXPOSE 7860 8000 8002

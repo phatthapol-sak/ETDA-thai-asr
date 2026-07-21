@@ -168,6 +168,8 @@ def _call_llm(
         ],
         temperature=0.3,
     )
+    if not resp.choices:
+        raise RuntimeError("LLM returned empty response (no choices)")
     return resp.choices[0].message.content or ""
 
 

@@ -17,13 +17,17 @@ from __future__ import annotations
 
 import gc
 import json
+import logging
 import os
 import requests
+import subprocess
 import time
 import traceback
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from pathlib import Path
+
+log = logging.getLogger("pipeline-runner")
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -88,9 +92,8 @@ def _get_audio_duration(file_path: str | Path) -> float:
         import soundfile as sf
         info = sf.info(str(file_path))
         return info.duration
-    except Exception:
+    except (RuntimeError, OSError):
         try:
-            import subprocess
             result = subprocess.run(
                 ["ffprobe", "-v", "error", "-show_entries",
                  "format=duration", "-of",
@@ -98,7 +101,7 @@ def _get_audio_duration(file_path: str | Path) -> float:
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
             )
             return float(result.stdout)
-        except Exception:
+        except (subprocess.SubprocessError, ValueError, OSError):
             return 0.0
 
 
@@ -120,7 +123,7 @@ def save_metadata(run_dir: Path, **fields) -> dict:
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception:
+        except (json.JSONDecodeError, OSError):
             pass
     meta.update(fields)
     meta_path.write_text(
@@ -136,7 +139,7 @@ def load_metadata(run_dir: Path) -> dict:
     if meta_path.is_file():
         try:
             return json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception:
+        except (json.JSONDecodeError, OSError):
             pass
     return {}
 
@@ -161,8 +164,9 @@ def list_all_jobs() -> list[dict]:
             # Parse timestamp from folder name
             try:
                 ts = d.name.replace("run_", "")
-                created = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]} {ts[9:11]}:{ts[11:13]}:{ts[13:15]}"
-            except (IndexError, ValueError):
+                dt = datetime.strptime(ts, "%Y%m%d_%H%M%S")
+                created = dt.strftime("%Y-%m-%d %H:%M:%S")
+            except (ValueError, IndexError):
                 created = d.name
             has_json = (d / "transcript.json").is_file()
             meta = {
@@ -182,22 +186,42 @@ def list_all_jobs() -> list[dict]:
     return jobs
 
 
-# ── State callback helpers ─────────────────────────────────────────
+# ── Pipeline helpers ───────────────────────────────────────────────
 
-def _make_state_callback(phase: str, pct_start: int, pct_end: int):
-    """Create a state_callback for a specific phase that maps sub-progress
-    to a global progress percentage range [pct_start, pct_end].
+def _check_cancel(run_dir: Path) -> None:
+    """Raise PipelineCancelled if the job was canceled."""
+    if is_canceled():
+        set_canceled()
+        save_metadata(run_dir, status="canceled")
+        from main import PipelineCancelled
+        raise PipelineCancelled("Job canceled by user")
 
-    Returns True if the job has been canceled.
-    """
-    def callback(message: str, sub_pct: int) -> bool:
-        global_pct = pct_start + int((pct_end - pct_start) * sub_pct / 100)
-        update_state(
-            progress_message=f"{phase}: {message}",
-            progress_pct=min(global_pct, pct_end),
+
+def _call_api(
+    session: requests.Session,
+    endpoint: str,
+    files: dict,
+    data: dict,
+    stream: bool = False,
+) -> requests.Response:
+    """Call model API endpoint with standard error handling."""
+    try:
+        resp = session.post(
+            f"{MODEL_API_URL}{endpoint}",
+            files=files,
+            data=data,
+            timeout=3600,
+            stream=stream,
         )
-        return is_canceled()
-    return callback
+        resp.raise_for_status()
+        return resp
+    except requests.exceptions.RequestException as e:
+        detail = ""
+        if hasattr(e, 'response') and e.response is not None:
+            detail = e.response.text[:500]
+        else:
+            detail = str(e)
+        raise RuntimeError(f"{endpoint} API error: {detail}")
 
 
 # ── Core pipeline runner ───────────────────────────────────────────
@@ -240,8 +264,8 @@ def run_pipeline(
         original_saved_path = run_dir / input_path.name
         try:
             shutil.copy2(input_path, original_saved_path)
-        except Exception:
-            pass
+        except OSError as e:
+            log.warning("Could not copy original file: %s", e)
         
         # ── Create metadata.json ───────────────────────────────────
         audio_dur = _get_audio_duration(input_path)
@@ -273,68 +297,55 @@ def run_pipeline(
         vtt_path = run_dir / "transcript.vtt"
         txt_path = run_dir / "transcript.txt"
 
+        session = requests.Session()
+
         # ── Phase 1: Preprocessing ─────────────────────────────────
         t_start = time.time()
-        if is_canceled():
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
-            
+        _check_cancel(run_dir)
+
         update_state(
             phase="Preprocessing",
             progress_message="Sending audio to API for preprocessing...",
             progress_pct=10,
         )
-        
-        try:
-            with open(str(input_path), "rb") as f:
-                pre_resp = requests.post(
-                    f"{MODEL_API_URL}/preprocess",
-                    files={"audio": (input_path.name, f)},
-                    data={
-                        "run_dir": str(run_dir),
-                        "skip_preprocess": str(settings.skip_preprocess).lower(),
-                        "prop_decrease": str(settings.prop_decrease),
-                        "stationary_noise": str(settings.stationary_noise).lower(),
-                    },
-                    timeout=3600,
-                )
-            pre_resp.raise_for_status()
-            with open(clean_audio, "wb") as f:
-                f.write(pre_resp.content)
-        except requests.exceptions.RequestException as e:
-            detail = getattr(e.response, "text", str(e))[:500] if hasattr(e, "response") else str(e)
-            raise RuntimeError(f"Preprocessing API error: {detail}")
+
+        with open(str(input_path), "rb") as f:
+            pre_resp = _call_api(
+                session, "/preprocess",
+                files={"audio": (input_path.name, f)},
+                data={
+                    "run_dir": str(run_dir),
+                    "skip_preprocess": str(settings.skip_preprocess).lower(),
+                    "prop_decrease": str(settings.prop_decrease),
+                    "stationary_noise": str(settings.stationary_noise).lower(),
+                },
+                stream=True,
+            )
+        with open(clean_audio, "wb") as f:
+            for chunk in pre_resp.iter_content(chunk_size=8192):
+                if chunk:
+                    f.write(chunk)
 
         # ── Phase 2: Diarization ───────────────────────────────────
-        if is_canceled():
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
-            
+        _check_cancel(run_dir)
+
         update_state(
             phase="Diarization",
             progress_message="Running speaker diarization on GPU...",
             progress_pct=30,
         )
-        
-        try:
-            with open(str(clean_audio), "rb") as f:
-                dia_resp = requests.post(
-                    f"{MODEL_API_URL}/diarize",
-                    files={"audio": (clean_audio.name, f)},
-                    data={
-                        "run_dir": str(run_dir),
-                        "min_speakers": str(settings.min_speakers or 0),
-                        "max_speakers": str(settings.max_speakers or 0),
-                    },
-                    timeout=3600,
-                )
-            dia_resp.raise_for_status()
-            segments_json = dia_resp.json().get("segments", [])
-        except requests.exceptions.RequestException as e:
-            detail = getattr(e.response, "text", str(e))[:500] if hasattr(e, "response") else str(e)
-            raise RuntimeError(f"Diarization API error: {detail}")
+
+        with open(str(clean_audio), "rb") as f:
+            dia_resp = _call_api(
+                session, "/diarize",
+                files={"audio": (clean_audio.name, f)},
+                data={
+                    "run_dir": str(run_dir),
+                    "min_speakers": str(settings.min_speakers or 0),
+                    "max_speakers": str(settings.max_speakers or 0),
+                },
+            )
+        segments_json = dia_resp.json().get("segments", [])
 
         if not segments_json:
             raise RuntimeError("No speaker segments detected.")
@@ -346,36 +357,27 @@ def run_pipeline(
         )
 
         # ── Phase 3: ASR ───────────────────────────────────────────
-        if is_canceled():
-            set_canceled()
-            save_metadata(run_dir, status="canceled")
-            return
-            
+        _check_cancel(run_dir)
+
         update_state(
             phase="ASR",
             progress_message=f"Transcribing {len(segments_json)} segments on GPU...",
             progress_pct=60,
         )
-        
-        try:
-            with open(str(clean_audio), "rb") as f:
-                asr_resp = requests.post(
-                    f"{MODEL_API_URL}/transcribe",
-                    files={"audio": (clean_audio.name, f)},
-                    data={
-                        "run_dir": str(run_dir),
-                        "segments": json.dumps(segments_json),
-                        "batch_size": str(settings.batch_size),
-                    },
-                    timeout=3600,
-                )
-            asr_resp.raise_for_status()
-            api_data = asr_resp.json()
-            results = api_data["results"]
-            transcribe_time = api_data.get("elapsed_seconds", 0)
-        except requests.exceptions.RequestException as e:
-            detail = getattr(e.response, "text", str(e))[:500] if hasattr(e, "response") else str(e)
-            raise RuntimeError(f"ASR API error: {detail}")
+
+        with open(str(clean_audio), "rb") as f:
+            asr_resp = _call_api(
+                session, "/transcribe",
+                files={"audio": (clean_audio.name, f)},
+                data={
+                    "run_dir": str(run_dir),
+                    "segments": json.dumps(segments_json),
+                    "batch_size": str(settings.batch_size),
+                },
+            )
+        api_data = asr_resp.json()
+        results = api_data["results"]
+        transcribe_time = api_data.get("elapsed_seconds", 0)
         
         api_total = time.time() - t_start
         
@@ -429,7 +431,7 @@ def run_pipeline(
         if UPLOADS_DIR.resolve() in original_file.parents and original_file.is_file():
             try:
                 original_file.unlink()
-            except Exception:
+            except OSError:
                 pass
 
 

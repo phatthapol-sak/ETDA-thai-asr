@@ -10,6 +10,12 @@ services:
     command: ["uvicorn", "model_api:app", "--host", "0.0.0.0", "--port", "8002"]
     env_file:
       - .env
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 180s
     deploy:
       resources:
         reservations:
@@ -33,7 +39,8 @@ services:
       - MODEL_API_URL=http://model-api:8002
     command: ["python", "app.py"]
     depends_on:
-      - model-api   # รอให้โมเดลโหลดเสร็จก่อน ค่อยเปิดหน้าเว็บ
+      model-api:
+        condition: service_healthy   # รอให้โมเดลโหลดเสร็จก่อน ค่อยเปิดหน้าเว็บ
 
   # 3. กล่องตัวเชื่อม AI Agent (MCP)
   mcp-server:
@@ -50,4 +57,5 @@ services:
       - MODEL_API_URL=http://model-api:8002
     command: ["python", "mcp_server.py"]
     depends_on:
-      - model-api   # รอให้โมเดลโหลดเสร็จก่อน ค่อยเปิดให้ Agent เข้ามา
+      model-api:
+        condition: service_healthy   # รอให้โมเดลโหลดเสร็จก่อน ค่อยเปิดให้ Agent เข้ามา

@@ -13,6 +13,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+class DownloadError(Exception):
+    """Raised when a download operation fails."""
+    pass
+
 def extract_video_id(url: str) -> str:
     """ดึงรหัส Video ID จากลิงก์ YouTube"""
     match = re.search(r"(?:v=|/)([0-9A-Za-z_-]{11}).*", url)
@@ -27,8 +32,7 @@ def sanitize_filename(name: str) -> str:
 def download_audio(youtube_url: str, output_path: str):
     video_id = extract_video_id(youtube_url)
     if not video_id:
-        print("❌ Error: ลิงก์ YouTube ไม่ถูกต้อง / ไม่พบ Video ID")
-        sys.exit(1)
+        raise DownloadError("ลิงก์ YouTube ไม่ถูกต้อง / ไม่พบ Video ID")
 
     print(f"\n{'─' * 60}")
     print(f"  🚀 Bypassing YouTube via RapidAPI (Opachi)")
@@ -38,8 +42,7 @@ def download_audio(youtube_url: str, output_path: str):
     # 🔑 API Key จาก .env (ตั้งค่า RAPIDAPI_KEY ในไฟล์ .env)
     RAPIDAPI_KEY = os.environ.get("RAPIDAPI_KEY")
     if not RAPIDAPI_KEY:
-        print("❌ Error: ไม่พบ RAPIDAPI_KEY — กรุณาตั้งค่าในไฟล์ .env")
-        sys.exit(1)
+        raise DownloadError("ไม่พบ RAPIDAPI_KEY — กรุณาตั้งค่าในไฟล์ .env")
     RAPIDAPI_HOST = "youtube-mp4-mp3-downloader.p.rapidapi.com"
 
     headers = {
@@ -76,8 +79,7 @@ def download_audio(youtube_url: str, output_path: str):
         
         progress_id = data.get("progressId")
         if not progress_id:
-            print(f"  ❌ ไม่พบบัตรคิวจาก API Response: {data}")
-            sys.exit(1)
+            raise DownloadError(f"ไม่พบบัตรคิวจาก API Response: {data}")
             
         # ใช้ชื่อคลิปจาก RapidAPI เป็นตัวสำรองเท่านั้น
         api_title = data.get("title")
@@ -87,8 +89,7 @@ def download_audio(youtube_url: str, output_path: str):
         print(f"  ✅ ได้รับบัตรคิวแล้ว (ID: {progress_id})")
         
     except Exception as e:
-        print(f"  ❌ Failed to initiate download: {e}")
-        sys.exit(1)
+        raise DownloadError(f"Failed to initiate download: {e}")
 
     # ────────────────────────────────────────────────────────────
     # ขั้นตอนที่ 2: วนลูปเช็กสถานะการแปลงไฟล์
@@ -120,8 +121,7 @@ def download_audio(youtube_url: str, output_path: str):
             time.sleep(3)
             
     if not download_url:
-        print("\n  ❌ หมดเวลารอ (Timeout) เซิร์ฟเวอร์ประมวลผลนานเกินไป")
-        sys.exit(1)
+        raise DownloadError("หมดเวลารอ (Timeout) เซิร์ฟเวอร์ประมวลผลนานเกินไป")
 
     # ────────────────────────────────────────────────────────────
     # ขั้นตอนที่ 3: โหลดไฟล์ .mp3 ลงเครื่อง
@@ -157,9 +157,8 @@ def download_audio(youtube_url: str, output_path: str):
         meta = {"platform": "YouTube (RapidAPI)", "source_url": youtube_url, "title": video_title, "video_id": video_id}
         print(f"META: {json.dumps(meta)}")
     except Exception as e:
-        print(f"  ❌ Download failed: {e}")
         Path(final_path).unlink(missing_ok=True)
-        sys.exit(1)
+        raise DownloadError(f"Download failed: {e}")
 
 def download_direct(url: str, output_path: str):
     import urllib.parse
@@ -185,16 +184,14 @@ def download_direct(url: str, output_path: str):
         meta = {"platform": "Direct Link", "source_url": url, "title": Path(final_path).stem}
         print(f"META: {json.dumps(meta)}")
     except Exception as e:
-        print(f"  ❌ Download failed: {e}")
         Path(final_path).unlink(missing_ok=True)
-        sys.exit(1)
+        raise DownloadError(f"Download failed: {e}")
 
 def download_gdrive(url: str, output_path: str):
     try:
         import gdown
     except ImportError:
-        print("❌ Error: ไม่พบไลบรารี gdown กรุณารันคำสั่ง pip install gdown")
-        sys.exit(1)
+        raise DownloadError("ไม่พบไลบรารี gdown กรุณารันคำสั่ง pip install gdown")
         
     out_path = Path(output_path)
     if out_path.is_dir():
@@ -214,15 +211,13 @@ def download_gdrive(url: str, output_path: str):
         meta = {"platform": "Google Drive", "source_url": url, "title": Path(final_path).stem}
         print(f"META: {json.dumps(meta)}")
     except Exception as e:
-        print(f"  ❌ Google Drive download failed: {e}. Make sure the link is public.")
-        sys.exit(1)
+        raise DownloadError(f"Google Drive download failed: {e}. Make sure the link is public.")
 
 def download_social(url: str, output_path: str):
     try:
         import yt_dlp
     except ImportError:
-        print("❌ Error: ไม่พบไลบรารี yt-dlp กรุณารันคำสั่ง pip install yt-dlp")
-        sys.exit(1)
+        raise DownloadError("ไม่พบไลบรารี yt-dlp กรุณารันคำสั่ง pip install yt-dlp")
 
     out_path = Path(output_path)
     out_dir = out_path if out_path.is_dir() else out_path.parent
@@ -283,8 +278,7 @@ def download_social(url: str, output_path: str):
             }
             print(f"META: {json.dumps(meta)}")
     except Exception as e:
-        print(f"  ❌ Social media download failed: {e}")
-        sys.exit(1)
+        raise DownloadError(f"Social media download failed: {e}")
 
 def route_download(url: str, output_path: str):
     if "youtube.com" in url or "youtu.be" in url:
@@ -302,4 +296,8 @@ if __name__ == "__main__":
     parser.add_argument("-o", "--output", type=str, default="test_audio.wav", help="Output filename or directory (optional)")
     args = parser.parse_args()
 
-    route_download(args.url, args.output)
+    try:
+        route_download(args.url, args.output)
+    except DownloadError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)

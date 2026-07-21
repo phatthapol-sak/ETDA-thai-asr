@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
+
 # ── Paths ──────────────────────────────────────────────────────────────────
 BASE_DIR   = Path(__file__).parent.resolve()
 OUTPUT_DIR = BASE_DIR / "output"
@@ -31,6 +33,9 @@ STATE_FILE = OUTPUT_DIR / "job_state.json"
 
 # ── Thread-safety lock ─────────────────────────────────────────────────────
 _lock = threading.Lock()
+
+# ── Cross-process file lock (for multi-container safety) ──────────────────
+_file_lock = FileLock(str(STATE_FILE) + ".lock")
 
 # ── Default state ──────────────────────────────────────────────────────────
 _DEFAULT_STATE: dict[str, Any] = {
@@ -76,7 +81,7 @@ def _read() -> dict[str, Any]:
         merged = dict(_DEFAULT_STATE)
         merged.update(data)
         return merged
-    except Exception:
+    except (json.JSONDecodeError, OSError):
         return dict(_DEFAULT_STATE)
 
 
@@ -86,14 +91,16 @@ def _read() -> dict[str, Any]:
 
 def read_state() -> dict[str, Any]:
     """Return a copy of the current job state dict."""
-    with _lock:
-        return _read()
+    with _file_lock:
+        with _lock:
+            return _read()
 
 
 def is_canceled() -> bool:
     """Return True if the current job has been canceled."""
-    with _lock:
-        return _read().get("status") == "canceled"
+    with _file_lock:
+        with _lock:
+            return _read().get("status") == "canceled"
 
 
 def list_runs() -> list[str]:
@@ -122,70 +129,76 @@ def update_state(**kwargs: Any) -> None:
     Only known keys from _DEFAULT_STATE are merged; unknown keys are ignored.
     Always sets 'updated_at' to the current UTC timestamp.
     """
-    with _lock:
-        state = _read()
-        for key, value in kwargs.items():
-            if key in _DEFAULT_STATE:
-                state[key] = value
-        state["updated_at"] = _now_iso()
-        _write(state)
+    with _file_lock:
+        with _lock:
+            state = _read()
+            for key, value in kwargs.items():
+                if key in _DEFAULT_STATE:
+                    state[key] = value
+            state["updated_at"] = _now_iso()
+            _write(state)
 
 
 def set_started(run_dir: str) -> None:
     """Transition to 'processing' status and record the run directory."""
-    with _lock:
-        state = _read()
-        state["status"]           = "processing"
-        state["phase"]            = "Starting"
-        state["progress_pct"]     = 0
-        state["progress_message"] = "Pipeline starting…"
-        state["run_dir"]          = run_dir
-        state["error"]            = None
-        state["updated_at"]       = _now_iso()
-        _write(state)
+    with _file_lock:
+        with _lock:
+            state = _read()
+            state["status"]           = "processing"
+            state["phase"]            = "Starting"
+            state["progress_pct"]     = 0
+            state["progress_message"] = "Pipeline starting…"
+            state["run_dir"]          = run_dir
+            state["error"]            = None
+            state["updated_at"]       = _now_iso()
+            _write(state)
 
 
 def set_completed() -> None:
     """Transition to 'completed' status."""
-    with _lock:
-        state = _read()
-        state["status"]           = "completed"
-        state["phase"]            = "Done"
-        state["progress_pct"]     = 100
-        state["progress_message"] = "Pipeline completed successfully."
-        state["error"]            = None
-        state["updated_at"]       = _now_iso()
-        _write(state)
+    with _file_lock:
+        with _lock:
+            state = _read()
+            state["status"]           = "completed"
+            state["phase"]            = "Done"
+            state["progress_pct"]     = 100
+            state["progress_message"] = "Pipeline completed successfully."
+            state["error"]            = None
+            state["updated_at"]       = _now_iso()
+            _write(state)
 
 
 def set_error(message: str) -> None:
     """Transition to 'error' status and record the error message."""
-    with _lock:
-        state = _read()
-        state["status"]           = "error"
-        state["phase"]            = "Error"
-        state["progress_pct"]     = 0
-        state["progress_message"] = f"Error: {message}"
-        state["error"]            = message
-        state["updated_at"]       = _now_iso()
-        _write(state)
+    with _file_lock:
+        with _lock:
+            state = _read()
+            state["status"]           = "error"
+            state["phase"]            = "Error"
+            state["progress_pct"]     = 0
+            state["progress_message"] = f"Error: {message}"
+            state["error"]            = message
+            state["updated_at"]       = _now_iso()
+            _write(state)
 
 
 def set_canceled() -> None:
     """Transition to 'canceled' status."""
-    with _lock:
-        state = _read()
-        state["status"]           = "canceled"
-        state["phase"]            = "Canceled"
-        state["progress_pct"]     = 0
-        state["progress_message"] = "Job canceled by user."
-        state["updated_at"]       = _now_iso()
-        _write(state)
+    with _file_lock:
+        with _lock:
+            state = _read()
+            state["status"]           = "canceled"
+            state["phase"]            = "Canceled"
+            state["progress_pct"]     = 0
+            state["progress_message"] = "Job canceled by user."
+            state["updated_at"]       = _now_iso()
+            _write(state)
 
 
 def reset_state() -> None:
     """Reset state to idle (call before starting a new job)."""
-    with _lock:
-        state = dict(_DEFAULT_STATE)
-        state["updated_at"] = _now_iso()
-        _write(state)
+    with _file_lock:
+        with _lock:
+            state = dict(_DEFAULT_STATE)
+            state["updated_at"] = _now_iso()
+            _write(state)
