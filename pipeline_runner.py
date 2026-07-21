@@ -27,6 +27,8 @@ from dataclasses import dataclass, asdict
 from datetime import datetime
 from pathlib import Path
 
+from s3_uploader import upload_run_to_s3
+
 log = logging.getLogger("pipeline-runner")
 
 from dotenv import load_dotenv
@@ -415,6 +417,9 @@ def run_pipeline(
             realtime_factor=realtime_factor,
             completed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
+        
+        # Upload results to S3 (fails silently if not configured)
+        upload_run_to_s3(run_dir)
 
     except PipelineCancelled:
         set_canceled()
