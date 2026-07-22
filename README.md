@@ -40,6 +40,7 @@ Optimised for **NVIDIA GPUs** with CUDA support (RTX 30/40/50 series, CUDA 12.x,
 ├── pipeline_runner.py   # Shared background pipeline executor via HTTP
 ├── job_state.py         # File-based IPC state manager
 ├── summarizer.py        # LLM post-processing (Phase 5, modular --tasks)
+├── s3_uploader.py       # Helper: Uploads completed transcript runs to S3 / Spaces
 ├── downloader.py        # Helper: Universal Downloader (YouTube, GDrive, Direct Link, Facebook, TikTok)
 ├── docker-compose.yml   # Docker deployment configuration
 ├── Dockerfile           # Docker image definition
