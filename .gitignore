@@ -37,3 +37,6 @@ MANIFEST
 .vscode/
 .idea/
 *.swp
+
+# Antigravity/AI
+AI_CONTEXT.md
