@@ -16,13 +16,13 @@ services:
       timeout: 5s
       retries: 40
       start_period: 180s
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+  # deploy:
+  #    resources:
+  #      reservations:
+  #        devices:
+  #          - driver: nvidia
+  #            count: 1
+  #            capabilities: [gpu]
 
   # 2. กล่องหน้าเว็บ (Gradio)
   web-ui:
