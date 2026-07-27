@@ -8,6 +8,8 @@ ENV/
 # Project output
 output/
 downloads/
+*.wav
+*.mp3
 
 # Python
 __pycache__/

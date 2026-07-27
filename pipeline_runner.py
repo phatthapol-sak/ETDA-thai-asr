@@ -27,7 +27,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime
 from pathlib import Path
 
-from s3_uploader import upload_run_to_s3
+from s3_uploader import upload_run_to_s3, list_runs_from_s3
 
 log = logging.getLogger("pipeline-runner")
 
@@ -151,6 +151,10 @@ def list_all_jobs() -> list[dict]:
 
     Returns a list of dicts sorted by newest first.
     """
+    s3_jobs = list_runs_from_s3()
+    if s3_jobs is not None:
+        return s3_jobs
+
     jobs: list[dict] = []
     if not RUNS_DIR.is_dir():
         return jobs
@@ -419,7 +423,11 @@ def run_pipeline(
         )
         
         # Upload results to S3 (fails silently if not configured)
-        upload_run_to_s3(run_dir)
+        upload_success = upload_run_to_s3(run_dir, original_file_name=input_path.name)
+        
+        if upload_success:
+            import shutil
+            shutil.rmtree(run_dir, ignore_errors=True)
 
     except PipelineCancelled:
         set_canceled()
@@ -431,7 +439,7 @@ def run_pipeline(
             save_metadata(run_dir, status="error", error=str(e), completed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         traceback.print_exc()
     finally:
-        # ลบไฟล์ต้นฉบับออกจากโฟลเดอร์ uploads เพื่อประหยัดพื้นที่
+        # Delete original file from uploads folder to save space
         original_file = Path(file_path).resolve()
         if UPLOADS_DIR.resolve() in original_file.parents and original_file.is_file():
             try:

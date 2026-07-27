@@ -158,6 +158,12 @@ def _call_llm(
     client = OpenAI(api_key=api_key, base_url=api_base)
 
     system = system_prompt.format(language=language)
+    system += (
+        "\n\nCRITICAL RULES FOR SUMMARIZATION:\n"
+        "1. ZERO-HALLUCINATION: You MUST ground all output summaries, action items, and minutes strictly on the provided transcript.\n"
+        "2. DO NOT invent, extrapolate, or assume speaker names, timestamps, or discussion topics not explicitly captured in the audio logs.\n"
+        "3. If the transcript is incomplete or unclear, explicitly state the limitation rather than filling gaps with speculative data."
+    )
     user   = f"นี่คือ transcript การประชุม:\n\n{transcript}\n\nกรุณาสร้างเอกสารตามที่ร้องขอ"
 
     resp = client.chat.completions.create(
@@ -188,23 +194,50 @@ def _save_docx(content: str, path: Path) -> None:
         doc = Document()
         doc.core_properties.author = "Thai ASR Pipeline"
 
+        table_data = []
+
+        def render_table():
+            if not table_data:
+                return
+            cols = len(table_data[0])
+            table = doc.add_table(rows=len(table_data), cols=cols)
+            table.style = 'Table Grid'
+            for row_idx, row_items in enumerate(table_data):
+                for col_idx, item in enumerate(row_items):
+                    if col_idx < cols:
+                        cell = table.cell(row_idx, col_idx)
+                        cell.text = item.strip()
+                        if row_idx == 0:
+                            for paragraph in cell.paragraphs:
+                                for run in paragraph.runs:
+                                    run.font.bold = True
+            table_data.clear()
+
         for line in content.splitlines():
-            if line.startswith("### "):
-                doc.add_heading(line[4:], level=3)
-            elif line.startswith("## "):
-                doc.add_heading(line[3:], level=2)
-            elif line.startswith("# "):
-                doc.add_heading(line[2:], level=1)
-            elif line.startswith(("- ", "• ", "* ")):
-                p = doc.add_paragraph(line[2:], style="List Bullet")
-                p.runs[0].font.size = Pt(11)
-            elif line.startswith("|") and "|" in line[1:]:
-                # Table row — just add as plain text for simplicity
-                doc.add_paragraph(line)
-            elif line.strip() == "":
-                doc.add_paragraph("")
+            if line.startswith("|") and "|" in line[1:]:
+                # Table row — parse and collect
+                row_items = [x.strip() for x in line.split("|")[1:-1]]
+                # Ignore markdown separator line like |---|---|
+                if all(all(c == '-' for c in item.strip()) for item in row_items if item.strip()):
+                    continue
+                table_data.append(row_items)
             else:
-                doc.add_paragraph(line)
+                render_table()
+                if line.startswith("### "):
+                    doc.add_heading(line[4:], level=3)
+                elif line.startswith("## "):
+                    doc.add_heading(line[3:], level=2)
+                elif line.startswith("# "):
+                    doc.add_heading(line[2:], level=1)
+                elif line.startswith(("- ", "• ", "* ")):
+                    p = doc.add_paragraph(line[2:], style="List Bullet")
+                    p.runs[0].font.size = Pt(11)
+                elif line.strip() == "":
+                    doc.add_paragraph("")
+                else:
+                    doc.add_paragraph(line)
+        
+        render_table()
 
         doc.save(str(path))
         print(f"  ✅  Saved  →  {path}")

@@ -38,6 +38,7 @@ from pipeline_runner import (
     RUNS_DIR,
     ensure_dirs,
 )
+from s3_uploader import fetch_transcript_from_s3, get_presigned_url
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Constants
@@ -283,17 +284,27 @@ def view_job_details(evt: gr.SelectData):
     job  = jobs[row_idx]
     jid  = job["job_id"]
     run_dir = RUNS_DIR / jid
+    is_s3 = "s3_prefix" in job
 
-    if not run_dir.is_dir():
-        gr.Warning(f"Run directory not found: {jid}")
-        return _empty_header, gr.update(visible=False), gr.update(visible=False), f"<em style='color:var(--error-text-color, #ef4444)'>Run directory not found: {jid}</em>"
+    if is_s3:
+        meta = job
+        srt_text = fetch_transcript_from_s3(jid, "transcript.srt")
+        original_file = meta.get("original_file_name")
+        if original_file:
+            audio_path = get_presigned_url(f"runs/{jid}/media/{original_file}")
+        else:
+            audio_path = get_presigned_url(f"runs/{jid}/media/preprocessed.wav")
+    else:
+        if not run_dir.is_dir():
+            gr.Warning(f"Run directory not found: {jid}")
+            return _empty_header, gr.update(visible=False), gr.update(visible=False), f"<em style='color:var(--error-text-color, #ef4444)'>Run directory not found: {jid}</em>"
 
-    meta = load_metadata(run_dir)
-    _, srt_text, audio_path = _load_results(str(run_dir))
+        meta = load_metadata(run_dir)
+        _, srt_text, audio_path = _load_results(str(run_dir))
 
-    original_file = meta.get("original_file_name")
-    if original_file and (run_dir / original_file).is_file():
-        audio_path = str(run_dir / original_file)
+        original_file = meta.get("original_file_name")
+        if original_file and (run_dir / original_file).is_file():
+            audio_path = str(run_dir / original_file)
 
     # ── Status color ──
     status = meta.get("status", "unknown")
@@ -378,11 +389,9 @@ def view_job_details(evt: gr.SelectData):
         ("🎬 VTT", "transcript.vtt", "#06b6d4", "text/plain"),
         ("📋 JSON", "transcript.json", "#10b981", "application/json"),
     ]:
-        p = (run_dir / fname).resolve()
-        if p.is_file():
-            try:
-                b64 = base64.b64encode(p.read_bytes()).decode('utf-8')
-                href = f"data:{mime};base64,{b64}"
+        if is_s3:
+            href = get_presigned_url(f"runs/{jid}/transcripts/{fname}")
+            if href:
                 dl_links.append(
                     f'<a href="{href}" download="{fname}" '
                     f'style="display:inline-flex;align-items:center;gap:4px;padding:6px 14px;margin:3px;'
@@ -390,8 +399,21 @@ def view_job_details(evt: gr.SelectData):
                     f'font-size:0.82em;font-weight:500;transition:opacity 0.2s" '
                     f'onmouseover="this.style.opacity=0.85" onmouseout="this.style.opacity=1">{label}</a>'
                 )
-            except Exception:
-                pass
+        else:
+            p = (run_dir / fname).resolve()
+            if p.is_file():
+                try:
+                    b64 = base64.b64encode(p.read_bytes()).decode('utf-8')
+                    href = f"data:{mime};base64,{b64}"
+                    dl_links.append(
+                        f'<a href="{href}" download="{fname}" '
+                        f'style="display:inline-flex;align-items:center;gap:4px;padding:6px 14px;margin:3px;'
+                        f'background:{color};color:#fff;border-radius:6px;text-decoration:none;'
+                        f'font-size:0.82em;font-weight:500;transition:opacity 0.2s" '
+                        f'onmouseover="this.style.opacity=0.85" onmouseout="this.style.opacity=1">{label}</a>'
+                    )
+                except Exception:
+                    pass
     dl_bar = "".join(dl_links) if dl_links else ""
 
     # ── SRT transcript ──
@@ -477,7 +499,19 @@ def run_ai_summarizer(run_id, selected_tasks, custom_prompt):
         yield gr.update(visible=True, value=_status_md("error", "Error", "Select at least one task or enter a custom prompt.", 0))
         return
 
-    cmd = [sys.executable, str(_SCRIPT_DIR / "summarizer.py"), "--run-dir", str(RUNS_DIR / run_id)]
+    run_dir = RUNS_DIR / run_id
+    transcript_path = run_dir / "transcript.json"
+    if not transcript_path.is_file():
+        # Edge Case Recovery for Stateless VM
+        json_content = fetch_transcript_from_s3(run_id, "transcript.json")
+        if json_content:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            transcript_path.write_text(json_content, encoding="utf-8")
+        else:
+            yield gr.update(visible=True, value=_status_md("error", "Error", f"Transcript not found locally or in S3 for {run_id}.", 0))
+            return
+
+    cmd = [sys.executable, str(_SCRIPT_DIR / "summarizer.py"), "--run-dir", str(run_dir)]
     if selected_tasks:
         cmd += ["--tasks", ",".join(selected_tasks)]
     if (custom_prompt or "").strip():

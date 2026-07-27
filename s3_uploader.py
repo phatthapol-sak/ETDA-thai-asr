@@ -1,4 +1,5 @@
 import os
+import json
 import logging
 from pathlib import Path
 
@@ -13,14 +14,8 @@ except ImportError:
 
 log = logging.getLogger("uvicorn.error")
 
-def upload_run_to_s3(run_dir: str | Path) -> None:
-    """
-    Uploads important transcript files from a run directory to S3 (DigitalOcean Spaces).
-    Fails silently (with log warning/error) if configuration is missing or upload fails.
-    """
-    run_path = Path(run_dir)
-    run_id = run_path.name
-    
+def _get_s3_client():
+    if not BOTO3_AVAILABLE: return None, None
     s3_endpoint = os.environ.get("S3_ENDPOINT_URL")
     s3_region = os.environ.get("S3_REGION")
     s3_bucket = os.environ.get("S3_BUCKET")
@@ -28,13 +23,7 @@ def upload_run_to_s3(run_dir: str | Path) -> None:
     s3_secret_key = os.environ.get("S3_SECRET_KEY")
 
     if not all([s3_endpoint, s3_region, s3_bucket, s3_access_key, s3_secret_key]):
-        log.info("S3 configuration is incomplete. Skipping S3 upload.")
-        return
-
-    if not BOTO3_AVAILABLE:
-        log.warning("S3 credentials found, but 'boto3' is not installed. Skipping S3 upload.")
-        return
-
+        return None, None
     try:
         session = boto3.session.Session()
         client = session.client(
@@ -44,8 +33,24 @@ def upload_run_to_s3(run_dir: str | Path) -> None:
             aws_access_key_id=s3_access_key,
             aws_secret_access_key=s3_secret_key
         )
+        return client, s3_bucket
+    except Exception:
+        return None, None
+
+def upload_run_to_s3(run_dir: str | Path, original_file_name: str | None = None) -> bool:
+    """
+    Uploads transcripts and media files from a run directory to S3 (DigitalOcean Spaces).
+    Returns True if upload succeeds, False otherwise.
+    """
+    client, s3_bucket = _get_s3_client()
+    if not client:
+        log.info("S3 configuration is incomplete or boto3 missing. Skipping S3 upload.")
+        return False
         
-        # Files to upload if they exist
+    run_path = Path(run_dir)
+    run_id = run_path.name
+
+    try:
         target_files = [
             "transcript.json",
             "transcript.srt",
@@ -56,17 +61,101 @@ def upload_run_to_s3(run_dir: str | Path) -> None:
         
         log.info(f"Uploading run '{run_id}' to S3 bucket '{s3_bucket}'...")
         
+        # Upload Transcripts
         for filename in target_files:
             file_path = run_path / filename
             if file_path.is_file():
-                s3_key = f"runs/{run_id}/{filename}"
-                try:
-                    client.upload_file(str(file_path), s3_bucket, s3_key)
-                    log.info(f"  -> Uploaded {filename} to {s3_key}")
-                except (BotoCoreError, ClientError) as e:
-                    log.error(f"  -> Failed to upload {filename}: {e}")
-                    
+                s3_key = f"runs/{run_id}/transcripts/{filename}"
+                client.upload_file(str(file_path), s3_bucket, s3_key)
+                
+        # Upload Media
+        media_files = ["preprocessed.wav"]
+        if original_file_name:
+            media_files.append(original_file_name)
+            
+        for filename in set(media_files):
+            file_path = run_path / filename
+            if file_path.is_file():
+                s3_key = f"runs/{run_id}/media/{filename}"
+                client.upload_file(str(file_path), s3_bucket, s3_key)
+                
+        # Upload Summaries
+        summaries_dir = run_path / "summaries"
+        if summaries_dir.is_dir():
+            for summary_file in summaries_dir.iterdir():
+                if summary_file.is_file():
+                    s3_key = f"runs/{run_id}/transcripts/summaries/{summary_file.name}"
+                    client.upload_file(str(summary_file), s3_bucket, s3_key)
+
         log.info(f"Finished S3 upload for run '{run_id}'.")
+        return True
                     
     except Exception as e:
         log.error(f"Unexpected error during S3 upload for run '{run_id}': {e}")
+        return False
+
+def list_runs_from_s3() -> list[dict] | None:
+    """Scan S3 for completed run folders and fetch metadata.json into memory."""
+    client, s3_bucket = _get_s3_client()
+    if not client: return None
+    
+    try:
+        paginator = client.get_paginator('list_objects_v2')
+        pages = paginator.paginate(Bucket=s3_bucket, Prefix="runs/")
+        
+        runs_metadata = {}
+        for page in pages:
+            if 'Contents' in page:
+                for obj in page['Contents']:
+                    key = obj['Key']
+                    if key.endswith("/transcripts/metadata.json"):
+                        parts = key.split("/")
+                        if len(parts) >= 4:
+                            run_id = parts[1]
+                            runs_metadata[run_id] = key
+                            
+        jobs = []
+        for run_id, meta_key in runs_metadata.items():
+            try:
+                response = client.get_object(Bucket=s3_bucket, Key=meta_key)
+                content = response['Body'].read().decode('utf-8')
+                meta = json.loads(content)
+                meta.setdefault("job_id", run_id)
+                meta["s3_prefix"] = f"runs/{run_id}/"
+                jobs.append(meta)
+            except Exception as e:
+                log.error(f"Failed to load metadata for {run_id}: {e}")
+                
+        # Sort by created_at descending
+        jobs.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+        return jobs
+    except Exception as e:
+        log.error(f"Error listing runs from S3: {e}")
+        return None
+
+def get_presigned_url(s3_key: str, expiration: int = 3600) -> str | None:
+    """Generate secure Boto3 presigned URLs for streaming audio/video and downloading artifacts directly from cloud storage."""
+    client, s3_bucket = _get_s3_client()
+    if not client: return None
+    try:
+        url = client.generate_presigned_url(
+            'get_object',
+            Params={'Bucket': s3_bucket, 'Key': s3_key},
+            ExpiresIn=expiration
+        )
+        return url
+    except Exception as e:
+        log.error(f"Error generating presigned url for {s3_key}: {e}")
+        return None
+
+def fetch_transcript_from_s3(run_id: str, filename: str) -> str | None:
+    """Fetch raw string content of subtitles or JSON transcripts into memory for UI display."""
+    client, s3_bucket = _get_s3_client()
+    if not client: return None
+    s3_key = f"runs/{run_id}/transcripts/{filename}"
+    try:
+        response = client.get_object(Bucket=s3_bucket, Key=s3_key)
+        return response['Body'].read().decode('utf-8')
+    except Exception as e:
+        log.error(f"Error fetching {s3_key} from S3: {e}")
+        return None

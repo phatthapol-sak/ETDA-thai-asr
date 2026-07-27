@@ -50,6 +50,7 @@ from pipeline_runner import (
     RUNS_DIR,
     UPLOADS_DIR,
 )
+from s3_uploader import fetch_transcript_from_s3
 
 mcp = FastMCP(
     "Thai ASR Pipeline",
@@ -454,6 +455,16 @@ def get_run_details(run_id: str) -> str:
     Returns:
         Full metadata, settings used, and list of available files for the run.
     """
+    jobs = list_all_jobs()
+    job = next((j for j in jobs if j.get("job_id") == run_id), None)
+    
+    if job and "s3_prefix" in job:
+        meta = job
+        output = [_format_meta(meta, run_id)]
+        output.append("\nFiles (Cloud Storage):")
+        output.append("  [S3 integration active. Files are stored securely in cloud storage.]")
+        return "\n".join(output)
+
     run_dir = RUNS_DIR / run_id
     if not run_dir.is_dir():
         return f"Error: Run '{run_id}' not found. Use list_history to see available runs."
@@ -503,19 +514,47 @@ def get_transcript(run_id: str = "", output_format: str = "srt", max_segments: i
     Returns:
         The transcript content in the requested format.
     """
-    if run_id:
-        run_dir = RUNS_DIR / run_id
+    jobs = list_all_jobs()
+    if not run_id:
+        completed = [j for j in jobs if j.get("status") == "completed"]
+        if not completed:
+            return "No completed runs found."
+        job = completed[0]
+        run_id = job["job_id"]
     else:
-        state = read_state()
-        if state.get("status") == "completed" and state.get("output_dir"):
-            run_dir = Path(state["output_dir"])
-        else:
-            jobs = list_all_jobs()
-            completed = [j for j in jobs if j.get("status") == "completed"]
-            if not completed:
-                return "No completed runs found."
-            run_dir = RUNS_DIR / completed[0]["job_id"]
+        job = next((j for j in jobs if j.get("job_id") == run_id), None)
 
+    if job and "s3_prefix" in job:
+        # Fetch from S3
+        if output_format == "srt":
+            content = fetch_transcript_from_s3(run_id, "transcript.srt")
+            if not content: return "No SRT transcript available for this run."
+            lines = content.split("\n\n")
+            if len(lines) > max_segments:
+                content = "\n\n".join(lines[:max_segments])
+                content += f"\n\n... (showing {max_segments} of {len(lines)} segments)"
+            return content
+        elif output_format == "txt":
+            content = fetch_transcript_from_s3(run_id, "transcript.txt")
+            if content: return content
+            json_content = fetch_transcript_from_s3(run_id, "transcript.json")
+            if not json_content: return "No transcript available for this run."
+            data = json.loads(json_content)
+            return " ".join(seg.get("text", "") for seg in data if isinstance(seg, dict))
+        elif output_format == "json":
+            json_content = fetch_transcript_from_s3(run_id, "transcript.json")
+            if not json_content: return "No JSON transcript available for this run."
+            data = json.loads(json_content)
+            n = len(data)
+            subset = data[:max_segments]
+            result = json.dumps(subset, ensure_ascii=False, indent=2)
+            if n > max_segments:
+                result += f"\n\n// ... and {n - max_segments} more segments (total: {n})"
+            return result
+        else:
+            return f"Error: Unknown format '{output_format}'. Use 'srt', 'txt', or 'json'."
+
+    run_dir = RUNS_DIR / run_id
     if not run_dir.is_dir():
         return f"Error: Run directory not found: {run_dir}"
 
@@ -585,12 +624,16 @@ def summarize_run(
         Summary of what was generated and file paths.
     """
     run_dir = RUNS_DIR / run_id
-    if not run_dir.is_dir():
-        return f"Error: Run '{run_id}' not found. Use list_history to see available runs."
 
     transcript_path = run_dir / "transcript.json"
     if not transcript_path.is_file():
-        return f"Error: No transcript found in run '{run_id}'. Ensure transcription completed successfully."
+        # Edge Case Recovery for Stateless VM
+        json_content = fetch_transcript_from_s3(run_id, "transcript.json")
+        if json_content:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            transcript_path.write_text(json_content, encoding="utf-8")
+        else:
+            return f"Error: Transcript not found locally or in S3 for run '{run_id}'."
 
     if not tasks.strip() and not custom_prompt.strip():
         return "Error: Please specify at least one task or a custom_prompt."

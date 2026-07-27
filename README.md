@@ -1,398 +1,88 @@
-# 🇹🇭 Thai ASR & Speaker Diarization Pipeline
+# 🇹🇭 Thai ASR & Speaker Diarization Pipeline - Handover Manual
 
-End-to-end pipeline that takes a raw audio file and produces a **speaker-attributed Thai transcript** (JSON + SRT), then optionally generates **AI-powered meeting artifacts** in professional formats (.xlsx, .docx, .pptx, .canvas).
+## Project Overview
 
-## Pipeline Overview
+This repository contains the **Thai ASR & Speaker Diarization Pipeline**, an enterprise-grade system designed to process audio files, perform speaker diarization, transcribe speech to text, and generate AI-powered summaries. 
+
+The project has transitioned from running heavy machine learning models locally to a **remote DGX supercomputer architecture**. It connects to remote NVIDIA DGX APIs to offload GPU-intensive tasks:
+- **Speech-to-Text (ASR):** Connects to a remote vLLM endpoint running `nectec/Pathumma-whisper-th-large-v3` on Port `7898` using the official `openai` Python SDK.
+- **Speaker Diarization:** Connects to a remote Pyannote.audio service on Port `7899` via HTTP POST requests. 
+
+The core services operating within this environment are:
+- **Web UI:** Gradio application (`app.py`), running on port `7860`.
+- **AI Agent Connector:** Model Context Protocol (MCP) server (`mcp_server.py`), running on port `8000`.
+- **Model API Gateway:** FastAPI microservice (`model_api.py`), running on port `8002`.
+
+This system is containerized on `nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04` with Python 3.10 and FFmpeg, executing safely under a non-root user (`appuser`).
+
+---
+
+## Directory Structure
 
 ```text
-  Audio File ──▶ pipeline_runner.py ──(HTTP POST)──▶ model_api.py (FastAPI :8002)
-                   (Orchestrator)                       │   │
-                   │                                    │   ▼
-                   │                                    │ Models kept in VRAM (GPU)
-                   │                                    │ 1. Pyannote (Diarization)
-                   │                                    │ 2. Whisper (ASR)
-                   ▼                                    │
-              transcript.json ◀───────(JSON Response)───┘
-                   │
-                   ▼
-             summarizer.py ──▶ Meeting Artifacts (.xlsx, .docx, .pptx)
-```
-
-| Phase | Component | Location | Description |
-|-------|-----------|----------|-------------|
-| 1-3 | **Model API** | `model_api.py` | FastAPI server holding Pyannote & Whisper in VRAM. Handles heavy GPU processing via HTTP endpoints. (Port 8002) |
-| 4 | **Runner** | `pipeline_runner.py` | Orchestrates the workflow, uploads files to API, and saves JSON/SRT outputs. |
-| 5 | **UI/Agent** | `app.py`, `mcp_server.py` | Interfaces for human users (Web UI) and AI agents (MCP). |
-| 6 | **Summarizer** | `summarizer.py` | LLM post-processing for business artifacts. |
-
-Optimised for **NVIDIA GPUs** with CUDA support (RTX 30/40/50 series, CUDA 12.x, bfloat16).
-
----
-
-## Project Structure
-
-```
 .
-├── main.py              # Lightweight HTTP client for pipeline testing
-├── app.py               # Gradio Web UI (with history tab)
-├── mcp_server.py        # MCP server for AI agents (SSE, port 8000)
-├── model_api.py         # 🧠 FastAPI GPU Inference Server (port 8002)
-├── pipeline_runner.py   # Shared background pipeline executor via HTTP
-├── job_state.py         # File-based IPC state manager
-├── summarizer.py        # LLM post-processing (Phase 5, modular --tasks)
-├── s3_uploader.py       # Helper: Uploads completed transcript runs to S3 / Spaces
-├── downloader.py        # Helper: Universal Downloader (YouTube, GDrive, Direct Link, Facebook, TikTok)
-├── docker-compose.yml   # Docker deployment configuration
-├── Dockerfile           # Docker image definition
-├── requirements.txt     # Pinned Python dependencies
-├── SPEC.txt             # Technical specification document
-├── README.md            # This file
-└── output/
-    ├── job_state.json   #   Shared state (IPC between UI/MCP/pipeline)
-    ├── uploads/         #   Uploaded audio files from Web UI
-    ├── runs/            #   Timestamped run directories
-    │   └── run_YYYYMMDD_HHMMSS/
-    │       ├── preprocessed.wav
-    │       ├── transcript.json
-    │       └── transcript.srt
-    └── summaries/       #   LLM-generated meeting artifacts
-        ├── action_items.xlsx
-        ├── backlogs.xlsx
-        ├── kanban.xlsx
-        ├── executive_summary.docx
-        ├── minutes_of_meeting.docx
-        ├── sop_manual.docx
-        ├── presentation.pptx
-        ├── standup_notes.md
-        ├── followup_email.md
-        ├── next_meeting_agenda.md
-        ├── faq.md
-        ├── mindmap.canvas
-        └── mindmap_flowchart.png
+├── app.py                     # Web UI (Gradio) - Port 7860
+├── mcp_server.py              # MCP server for AI Agents - Port 8000
+├── model_api.py               # Model API Gateway (FastAPI) - Port 8002
+├── pipeline_runner.py         # Background Thread Executor
+├── summarizer.py              # LLM post-processing (Summaries, MoM, Action Items)
+├── tests/                     # Verification and test scripts
+│   └── test_remote_pipeline.py # Script to test DGX model connectivity
+├── archive/                   # Deprecated, experimental, and sandbox scripts
+├── docker-compose.yml         # Docker orchestration
+├── Dockerfile                 # Container definition
+├── requirements.txt           # Python dependencies
+└── output/                    # Operational I/O (Restricted to runs/ and uploads/)
 ```
+
+**Key Folder Roles:**
+- **`tests/`**: Dedicated for system verification scripts. Crucial for verifying connectivity to the DGX supercomputer.
+- **`archive/`**: Contains legacy code and deprecated scripts to prevent confusion for future developers. Do not use for production.
 
 ---
 
-## Prerequisites
+## Quick Start Guide
 
-| Requirement | Notes |
-|-------------|-------|
-| **Python** | 3.10 or 3.11 recommended |
-| **CUDA** | 12.x with matching driver (RTX 30/40/50 series) |
-| **FFmpeg** | Required for non-WAV inputs — `apt install ffmpeg` |
-| **Hugging Face token** | For gated pyannote model — <https://huggingface.co/settings/tokens> |
-| **OpenAI API key** | For summarizer.py — <https://platform.openai.com/api-keys> |
+### 1. Environment Variables Setup
+Ensure you have copied `.env.example` to `.env` and populated the required DGX and LLM credentials.
+For the **Stateless Cloud-Native Architecture**, configure the following S3 object storage variables:
+- `S3_ENDPOINT_URL`: The API endpoint of your S3-compatible storage (e.g., DigitalOcean Spaces, AWS S3).
+- `S3_REGION`: The region of your bucket.
+- `S3_BUCKET`: The name of the bucket used as the Single Source of Truth.
+- `S3_ACCESS_KEY`: Access Key ID.
+- `S3_SECRET_KEY`: Secret Access Key.
 
-### Accept model licences (required once)
-
-Before first use, visit and accept the terms on Hugging Face:
-
-1. <https://huggingface.co/pyannote/speaker-diarization-3.1>
-2. <https://huggingface.co/pyannote/segmentation-3.0>
-
----
-
-## Installation
-
+### 2. Local Execution
+You can run the core components locally (assuming you have dependencies installed):
 ```bash
-# 1. Create & activate a virtual environment
-python -m venv .venv
-source .venv/bin/activate
+# Start the Model API Gateway
+python model_api.py
 
-# 2. Install PyTorch with CUDA 12.8 support (required for Blackwell/RTX 50 series)
-#    For older GPUs (RTX 30/40), cu124 also works: .../whl/cu124
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-
-# 3. Install all other dependencies
-pip install -r requirements.txt
-
-# 4. Install FFmpeg (if not already available)
-sudo apt update && sudo apt install -y ffmpeg
-```
-
-> **⚠️ Important:** Install PyTorch **before** `pip install -r requirements.txt`.
-> The requirements file deliberately excludes torch to prevent pip from pulling
-> a CPU-only wheel from PyPI.
-
-### Dependency version pinning
-
-The following version constraints are critical for compatibility:
-
-| Package | Pinned Range | Reason |
-|---------|-------------|--------|
-| `huggingface-hub` | `>=0.20, <0.27` | ≥0.27 removed `use_auth_token` |
-| `transformers` | `>=4.44, <4.50` | 5.x breaks pyannote 3.x |
-| `pyannote.audio` | `>=3.3.1, <4.0` | v4 has different API |
-| `numpy` | `>=1.26, <2.0` | 2.x breaks scipy/librosa |
-
----
-
-## Usage
-
-### Step 1 — Set environment variables
-
-```bash
-export HF_TOKEN="hf_YourTokenHere"
-export OPENAI_API_KEY="sk-YourKeyHere"     # only needed for summarizer.py
-```
-
-### Step 2 — Run the ASR pipeline
-
-```bash
-python main.py path/to/meeting.wav
-```
-
-### Step 3 — Generate meeting artifacts (optional)
-
-```bash
-python summarizer.py --run-dir output/runs/run_YYYYMMDD_HHMMSS/
-python summarizer.py --run-dir output/runs/run_YYYYMMDD_HHMMSS/ --tasks action_items,mom,kanban
-```
-
-### Web UI (Enterprise Mode)
-
-Provides a clean, centralized web form layout with history tracking, job detail views (including an embedded Video Player in Quick View for .mp4 inputs), and a single-job concurrency lock to prevent OOM errors.
-
-```bash
+# Start the Web UI
 python app.py
-# Opens at http://localhost:7860 with a public gradio.live link
-# No login required by default.
 ```
 
-### MCP Server (for AI agents)
-
+### 3. Health Checks
+Verify the remote DGX connection and pipeline integrity using the test suite:
 ```bash
-python mcp_server.py
-# SSE endpoint at http://0.0.0.0:8000/sse
-# Tools: start_transcription, check_status, cancel_job, get_results, list_history, transcribe_url (YouTube, Facebook, TikTok, Instagram, Twitter, GDrive)
+python tests/test_remote_pipeline.py --models
 ```
 
-### Full CLI reference
-
-#### `main.py`
-
-```
-usage: main.py [-h] [-o OUTPUT_DIR] [--batch-size N] [--skip-preprocess] input_audio
-
-positional arguments:
-  input_audio           Path to the input audio file (WAV, MP3, FLAC, M4A, …).
-
-options:
-  -o, --output-dir DIR  Output directory for all artefacts (default: ./output).
-  --batch-size N        ASR batch size — increase if VRAM allows (default: 1).
-  --skip-preprocess     Skip dereverberation & noise reduction.
-```
-
-#### `summarizer.py`
-
-```
-usage: summarizer.py [-h] -r RUN_DIR [-l LANGUAGE] [-m MODEL] [-t TASKS]
-
-options:
-  -r, --run-dir DIR     Path to the timestamped run directory containing transcript.json.
-  -l, --language LANG   Target language for ALL output (default: Thai).
-  -m, --model MODEL     OpenAI model name (default: gpt-4o-mini).
-  -t, --tasks TASKS     Comma-separated task names (default: all).
-
-Available tasks:
-  action_items (.xlsx)    backlogs (.xlsx)        kanban (.xlsx)
-  executive_summary (.docx)  mom (.docx)          sop (.docx)
-  slides (.pptx)          standup (.md)           followup_email (.md)
-  next_agenda (.md)       faq (.md)               mindmap (.canvas+.png)
-```
-
-#### `downloader.py`
-
-```
-usage: downloader.py [-h] [-o OUTPUT] url
-
-positional arguments:
-  url                   YouTube video URL.
-
-options:
-  -o, --output FILE     Output WAV filename (default: test_audio.wav).
-```
-
-### Examples
-
+### 4. Docker Deployment
+The recommended way to deploy the entire pipeline on a VM:
 ```bash
-# Download audio from YouTube
-python downloader.py "https://youtube.com/watch?v=XXXX" -o output/uploads/
-
-# Full pipeline (CLI)
-python main.py test_audio.wav -o output/ --batch-size 4
-
-# Web UI (browser-based, with public link)
-python app.py
-
-# MCP Server (for AI agents like Claude)
-python mcp_server.py
-
-# Generate only specific summarizer tasks
-python summarizer.py --run-dir output/runs/run_... --tasks action_items,mom,kanban
-
-# Use GPT-4o for higher quality
-python summarizer.py --run-dir output/runs/run_... --tasks all --model gpt-4o
-
-# Generate in English instead of Thai
-python summarizer.py --run-dir output/runs/run_... --tasks executive_summary,slides --language English
-
-# Just the mind map
-python summarizer.py --run-dir output/runs/run_... --tasks mindmap
+docker-compose up -d
 ```
+This maps `web-ui` on 7860, `mcp-server` on 8000, and `model-api` on 8002.
 
 ---
 
-## Output
+## Important System Notes
 
-### ASR Output (`output/runs/run_YYYYMMDD_HHMMSS/`)
-
-| File | Format | Description |
-|------|--------|-------------|
-| `preprocessed.wav` | WAV 16 kHz mono | Cleaned audio after preprocessing |
-| `transcript.json` | JSON | `[{speaker, start, end, text}, …]` |
-| `transcript.srt` | SRT | Subtitle file with speaker labels |
-
-### IPC State (`output/job_state.json`)
-
-| Field | Values | Description |
-|-------|--------|-------------|
-| `status` | `idle` `processing` `completed` `canceled` `error` | Current job lifecycle state |
-| `phase` | `Preprocessing` `Diarization` `ASR` `Output` `Done` | Active pipeline phase |
-| `progress_pct` | `0`–`100` | Real-time completion percentage (updated per-chunk and per-segment) |
-| `progress_message` | string | Human-readable status text (e.g. "Dereverberation: chunk 3/10") |
-| `output_dir` | path | Run directory for this job |
-
-> **Real-time updates:** The core loops in `main.py` (`_process_chunked`, `transcribe_segments`) are instrumented with a `state_callback` that updates `job_state.json` on every chunk/segment. Both Web UI and MCP read this same file for live progress.
-
-### Advanced Settings
-
-Available via Web UI accordion or MCP `start_transcription` parameters:
-
-| Category | Setting | Default | Description |
-|----------|---------|---------|-------------|
-| **Audio** | `prop_decrease` | `0.6` | Noise reduction strength (0.1=mild, 1.0=aggressive) |
-| **Audio** | `stationary_noise` | `True` | Use stationary noise mode (constant background like fan/AC) |
-| **Audio** | `skip_preprocess` | `False` | Skip dereverberation & noise reduction entirely |
-| **Diarization** | `min_speakers` | `0` (auto) | Minimum expected number of speakers |
-| **Diarization** | `max_speakers` | `0` (auto) | Maximum expected number of speakers |
-| **ASR** | `batch_size` | `1` | Whisper batch size (increase with more VRAM) |
-
-### Summarizer Output (`output/summaries/`)
-
-| Task | Output File | Format |
-|------|------------|--------|
-| `action_items` | `action_items.xlsx` | Excel (pandas + openpyxl) |
-| `backlogs` | `backlogs.xlsx` | Excel |
-| `kanban` | `kanban.xlsx` | Excel (3 sheets: Todo/In Progress/Done) |
-| `executive_summary` | `executive_summary.docx` | Word (python-docx) |
-| `mom` | `minutes_of_meeting.docx` | Word |
-| `sop` | `sop_manual.docx` | Word |
-| `slides` | `presentation.pptx` | PowerPoint (python-pptx) |
-| `standup` | `standup_notes.md` | Markdown |
-| `followup_email` | `followup_email.md` | Markdown |
-| `next_agenda` | `next_meeting_agenda.md` | Markdown |
-| `faq` | `faq.md` | Markdown |
-| `mindmap` | `mindmap.canvas` + `mindmap_flowchart.png` | Obsidian Canvas + PNG |
-
-### JSON sample
-
-```json
-[
-  {
-    "speaker": "SPEAKER_00",
-    "start": 0.512,
-    "end": 3.841,
-    "text": "สวัสดีครับ วันนี้เราจะมาพูดคุยกันเรื่อง…"
-  },
-  {
-    "speaker": "SPEAKER_01",
-    "start": 4.102,
-    "end": 7.650,
-    "text": "ครับ ขอบคุณที่เชิญมาวันนี้"
-  }
-]
-```
-
----
-
-### Web UI & MCP Architecture (IPC via `job_state.json`)
-
-```
-          ┌──────────────────────────────────────────────────┐
-          │             output/job_state.json                 │
-          │   { status, phase, progress_pct, output_dir }    │
-          └──────────┬────────────────┬────────────────┬─────┘
-                     │                │                │
-                read/write        read/write       read/write
-                     │                │                │
-          ┌──────────┴──────┐  ┌──────┴───────┐  ┌─────┴────────┐
-          │ pipeline_runner │  │   app.py      │  │  mcp_server  │
-          │  (BG Thread)    │  │   (Gradio)    │  │  (FastMCP)   │
-          │ writes state    │  │  polls state  │  │  reads state │
-          │ checks cancel   │  │  sets cancel  │  │  sets cancel │
-          └─────────────────┘  └──────────────┘  └──────────────┘
-                     ▲                │                │
-                     └────────────────┴────────────────┘
-                           both call start_pipeline_thread()
-```
-
----
-
-## Key Design Decisions
-
-### Chunked Audio Processing
-Both dereverberation and noise reduction process audio in **60-second chunks** with 2-second overlap and linear crossfade. This prevents OOM kills on long files (tested with 2+ hour recordings).
-
-### VRAM Memory Management
-Diarization and ASR models are never loaded simultaneously. The pipeline:
-1. Loads diarization → runs → `del` + `gc.collect()` + `torch.cuda.empty_cache()`
-2. Only then loads the ASR model
-
-Peak VRAM stays under **~10 GB** (fits easily in 24 GB RTX 4090).
-
-### Segment Splitting
-Diarization segments longer than **25 seconds** are automatically split into equal sub-chunks before ASR. This avoids Whisper's 30-second encoder limit and reduces repetition-loop hallucinations.
-
-### Compatibility Patches
-Two runtime patches in `main.py` handle version gaps:
-- **`torch.load`**: Forces `weights_only=False` for PyTorch 2.6+ compatibility with pyannote checkpoints.
-- **Auth parameter**: Auto-detects `use_auth_token` (v3) vs `token` (v4) via signature introspection.
-
----
-
-## Performance (RTX 4090)
-
-| Audio Duration | Phase 1 | Phase 2 | Phase 3 | Total |
-|---------------|---------|---------|---------|-------|
-| ~3 min | ~11s | ~30s | ~2m | ~3m |
-| ~60 min | ~1m | ~2m | ~12m | ~15m |
-| ~120 min | ~2m | ~4m | ~25m | ~31m |
-
-Real-time factor: **~0.25x** (4 min audio per 1 min wall-clock).
-
----
-
-## Troubleshooting
-
-| Problem | Fix |
-|---------|-----|
-| `CUDA out of memory` | Lower `--batch-size` to `1`; ensure no other GPU processes (`nvidia-smi`) |
-| `Killed` on large files | Already fixed — chunked preprocessing handles files up to 2+ hours |
-| `401 Unauthorized` (pyannote) | Accept model licence on HF **and** ensure `HF_TOKEN` has `read` scope |
-| `ffmpeg not found` | `apt install ffmpeg` or `brew install ffmpeg` |
-| `weights_only` error | Already patched in `main.py` for PyTorch 2.6+ |
-| `use_auth_token` error | Already auto-detected via signature introspection |
-| Repetition loops in ASR | Pipeline transcribes per-segment (≤25s); if loops persist, try shorter segments |
-| Summarizer fails | Check `OPENAI_API_KEY` is set; try `--model gpt-4o-mini` |
-| Web UI won't start | Check `gradio>=6.0.0` installed; try `pip install -U gradio` |
-| MCP server connection refused | Ensure port 8000 is free; check `mcp>=1.0.0` installed |
-| `share=True` fails | Gradio may need outbound internet access for public link |
-
----
-
-## License
-
-This project integrates open-source and gated models.
-Refer to each model's licence on Hugging Face before commercial use.
-OpenAI API usage is subject to [OpenAI's Terms of Use](https://openai.com/terms).
+1. **ASR Integration:** The Whisper implementation connects to the DGX server using the official **`openai` Python SDK** (configured to point to the remote vLLM endpoint). 
+2. **Diarization Payload:** The Pyannote.audio service on the remote DGX requires HTTP POST requests. The payload file key **must be strictly named `"audio"`**. DO NOT modify this payload key.
+3. **Stateless VM Architecture:** The Virtual Machine acts strictly as an ephemeral processing gateway. To guarantee a zero disk footprint on the VM, all job logs, metadata (`metadata.json`), transcripts, and audio/video files are automatically uploaded to S3 after completion. Immediately after a successful upload, the local directories are purged.
+4. **S3 Single Source of Truth (SSOT):** The Web UI (`app.py`) and Agent Connector (`mcp_server.py`) fetch job history and display details directly from S3. Media playback and downloads utilize **Boto3 Presigned URLs** to stream securely and directly from S3.
+5. **Data Retention & Lifecycle (Admin Note):** All S3 objects are structurally organized into `runs/{run_id}/media/` and `runs/{run_id}/transcripts/`. Administrators should configure an **S3 Lifecycle Rule** on their cloud provider to automatically expire and delete files under the `*/media/*` prefix after **30 days** to manage storage costs while preserving transcript metadata indefinitely.
+6. **State Management:** Thread-safe Inter-Process Communication (IPC) is managed via `output/job_state.json`.
+7. **Downloads:** To securely download generated assets, users must use the Web UI dashboard (`app.py`) on Port 7860 from the specific Run ID folder (or using S3 Presigned URLs). Agent output will guide users there rather than providing raw paths.
