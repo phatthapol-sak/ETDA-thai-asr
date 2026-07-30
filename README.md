@@ -25,6 +25,7 @@ This system is containerized on `nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04` w
 ├── mcp_server.py              # MCP server for AI Agents - Port 8000
 ├── model_api.py               # Model API Gateway (FastAPI) - Port 8002
 ├── pipeline_runner.py         # Background Thread Executor
+├── s3_uploader.py             # S3 Object Storage Engine (SSOT integration)
 ├── summarizer.py              # LLM post-processing (Summaries, MoM, Action Items)
 ├── tests/                     # Verification and test scripts
 │   └── test_remote_pipeline.py # Script to test DGX model connectivity
@@ -86,3 +87,4 @@ This maps `web-ui` on 7860, `mcp-server` on 8000, and `model-api` on 8002.
 5. **Data Retention & Lifecycle (Admin Note):** All S3 objects are structurally organized into `runs/{run_id}/media/` and `runs/{run_id}/transcripts/`. Administrators should configure an **S3 Lifecycle Rule** on their cloud provider to automatically expire and delete files under the `*/media/*` prefix after **30 days** to manage storage costs while preserving transcript metadata indefinitely.
 6. **State Management:** Thread-safe Inter-Process Communication (IPC) is managed via `output/job_state.json`.
 7. **Downloads:** To securely download generated assets, users must use the Web UI dashboard (`app.py`) on Port 7860 from the specific Run ID folder (or using S3 Presigned URLs). Agent output will guide users there rather than providing raw paths.
+8. **Edge Case Recovery:** The AI Summarizer (`summarizer.py`) automatically fetches missing transcripts directly from S3 if the local run directory has already been garbage collected by the stateless execution flow.
