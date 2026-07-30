@@ -50,7 +50,7 @@ from pipeline_runner import (
     RUNS_DIR,
     UPLOADS_DIR,
 )
-from s3_uploader import fetch_transcript_from_s3
+from s3_uploader import fetch_transcript_from_s3, get_presigned_url
 
 mcp = FastMCP(
     "Thai ASR Pipeline",
@@ -59,7 +59,7 @@ mcp = FastMCP(
         "You can upload audio/video clips, monitor transcription progress, view full history with details, and generate AI summary documents.\n"
         "CRITICAL SECURITY RULE: You are a secure company assistant. You MUST NEVER expose internal server paths, absolute file paths (e.g., /workspace/..., C:/...), or backend directory structures to the user.\n"
         "FORMATTING RULE: When outputting transcripts to the user, NEVER use Markdown headings (like #, ##, ###) or wrap the text in bold (**). ALWAYS output transcripts as standard, unformatted plain text.\n"
-        "DOWNLOAD RULE: Do NOT generate download links. If the user wants to download a file, instruct them to open the 'History (Jobs)' tab in the Web Dashboard to download files securely."
+        "DOWNLOAD RULE: If the user wants to download a file, ALWAYS use the 'get_file_download_link' tool to generate a secure, temporary download link for them."
     ),
     host="0.0.0.0",
     port=8000,
@@ -600,6 +600,38 @@ def get_transcript(run_id: str = "", output_format: str = "srt", max_segments: i
 
 
 @mcp.tool()
+def get_file_download_link(run_id: str, file_type: str, expires_in_minutes: int = 15) -> str:
+    """
+    Generate a secure, temporary Presigned URL from S3 for the user to download a file.
+    
+    Args:
+        run_id: Run ID (e.g. 'run_20260701_071800').
+        file_type: Type of file requested ('txt', 'srt', 'vtt', 'json', 'audio').
+        expires_in_minutes: Link expiration time in minutes (default: 15).
+    """
+    file_type = file_type.lower()
+    
+    if file_type in ["txt", "srt", "vtt", "json"]:
+        s3_key = f"runs/{run_id}/transcripts/transcript.{file_type}"
+    elif file_type == "audio":
+        s3_key = f"runs/{run_id}/media/preprocessed.wav"
+    else:
+        return f"❌ Error: Unsupported file type '{file_type}'. Supported types are txt, srt, vtt, json, and audio."
+
+    expires_in_seconds = expires_in_minutes * 60
+    
+    url = get_presigned_url(s3_key, expires_in=expires_in_seconds)
+    
+    if url:
+        return (
+            f"✅ Success! Here is the download link for the {file_type.upper()} file:\n\n"
+            f"{url}\n\n"
+            f"⚠️ **Note:** This secure link will expire in **{expires_in_minutes} minutes**."
+        )
+    else:
+        return f"❌ Error: Could not generate a download link. The file may not exist in S3 or the Run ID is incorrect."
+
+@mcp.tool()
 def summarize_run(
     run_id: str,
     tasks: str = "executive_summary,action_items",
@@ -749,4 +781,5 @@ if __name__ == "__main__":
     print("  • get_transcript      — Read transcript (srt/txt/json)")
     print("  • summarize_run       — Generate AI summary documents")
     print("  • get_summary_files   — List generated summary files\n")
+    print("  • get_file_download_link— Generate secure S3 download links with expiration")
     mcp.run(transport="sse")

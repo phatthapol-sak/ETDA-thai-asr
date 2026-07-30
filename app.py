@@ -434,8 +434,40 @@ def view_job_details(evt: gr.SelectData):
         'border:1px solid var(--border-color-primary,#e5e7eb);border-radius:10px;padding:16px;margin-bottom:16px"'
     )
 
+    orig_name = str(meta.get("original_file_name", "")).lower()
+    is_video = orig_name.endswith((".mp4", ".mkv", ".mov", ".webm"))
+    
+    media_url = audio_path
+    if media_url and not media_url.startswith("http"):
+        media_url = f"/file={media_url}"
+
+    player_html = ""
+    if media_url:
+        if is_video:
+            player_html = f'''
+            <div {card}>
+              <h4 style="margin:0 0 12px;font-size:1.05em;color:var(--body-text-color, #111827)">🎥 Video Player</h4>
+              <!-- ✅ ย้าย src มาไว้ในแท็ก video โดยตรง และใส่ id เพื่อบังคับให้เบราว์เซอร์รีโหลด -->
+              <video id="vid_{jid}" src="{media_url}" controls width="100%" style="border-radius:8px; background:#000; max-height:480px;" preload="metadata">
+                Your browser does not support HTML video.
+              </video>
+            </div>
+            '''
+        else:
+            player_html = f'''
+            <div {card}>
+              <h4 style="margin:0 0 12px;font-size:1.05em;color:var(--body-text-color, #111827)">🎵 Audio Player</h4>
+              <!-- ✅ ย้าย src มาไว้ในแท็ก audio โดยตรง และใส่ id เพื่อบังคับให้เบราว์เซอร์รีโหลด -->
+              <audio id="aud_{jid}" src="{media_url}" controls style="width:100%; border-radius:8px;" preload="metadata">
+                Your browser does not support HTML audio.
+              </audio>
+            </div>
+            '''
+
     body = f"""
     <div style="width:100%">
+      {player_html}
+      
       <!-- Metadata -->
       <div {card}>
         <h4 style="margin:0 0 12px;font-size:1.05em;color:var(--body-text-color, #111827)">📋 Job Details</h4>
@@ -457,14 +489,8 @@ def view_job_details(evt: gr.SelectData):
     </div>
     """
 
-    is_video = audio_path and str(audio_path).lower().endswith((".mp4", ".mkv", ".mov", ".webm"))
-    
-    if is_video:
-        audio_update = gr.update(visible=False, value=None)
-        video_update = gr.update(visible=True, value=audio_path)
-    else:
-        audio_update = gr.update(visible=bool(audio_path), value=audio_path)
-        video_update = gr.update(visible=False, value=None)
+    audio_update = gr.update(visible=False, value=None)
+    video_update = gr.update(visible=False, value=None)
 
     return header, audio_update, video_update, body
 
@@ -491,7 +517,7 @@ def get_summary_files(run_id: str):
     return gr.update(value=[str(f) for f in d.iterdir() if f.is_file()])
 
 
-def run_ai_summarizer(run_id, selected_tasks, custom_prompt):
+def run_ai_summarizer(run_id, selected_tasks, custom_prompt, language):
     if not run_id:
         yield gr.update(visible=True, value=_status_md("error", "Error", "Please select a target run.", 0))
         return
@@ -512,6 +538,8 @@ def run_ai_summarizer(run_id, selected_tasks, custom_prompt):
             return
 
     cmd = [sys.executable, str(_SCRIPT_DIR / "summarizer.py"), "--run-dir", str(run_dir)]
+    if language:
+        cmd += ["--language", language]
     if selected_tasks:
         cmd += ["--tasks", ",".join(selected_tasks)]
     if (custom_prompt or "").strip():
@@ -576,7 +604,7 @@ def build_ui() -> gr.Blocks:
                         gr.Markdown("**Audio Preprocessing**")
                         prop_decrease = gr.Slider(0.1, 1.0, step=0.05, value=0.6, label="Noise Reduction Strength")
                         stationary_noise = gr.Checkbox(label="Stationary Noise Mode (AC/fan)", value=True)
-                        skip_preprocess  = gr.Checkbox(label="Skip Preprocessing", value=False)
+                        skip_preprocess  = gr.Checkbox(label="Skip Preprocessing", value=True)
 
                         gr.Markdown("**Speaker Diarization**")
                         min_speakers = gr.Number(label="Min Speakers (0=auto)", value=0, precision=0)
@@ -672,6 +700,7 @@ def build_ui() -> gr.Blocks:
                 history_table.select(
                     fn=view_job_details,
                     inputs=[], outputs=[detail_header, detail_audio, detail_video, detail_body],
+                    trigger_mode="always_last"
                 )
 
                 def _refresh_table_only():
@@ -698,7 +727,7 @@ def build_ui() -> gr.Blocks:
                 )
 
             # ── Tab 3: AI Summarizer ───────────────────────────────────────
-            with gr.TabItem("AI Summarizer"):
+            with gr.TabItem("AI Summarizer") as ai_summarizer_tab:
                 gr.Markdown("### 🤖 Generate Artifacts from Transcripts")
                 with gr.Row(equal_height=True):
                     with gr.Column(scale=9):
@@ -707,6 +736,14 @@ def build_ui() -> gr.Blocks:
                         sum_refresh = gr.Button("Refresh", size="sm")
 
                 sum_run_id = gr.Dropdown(show_label=False, choices=[], interactive=True)
+
+                sum_language = gr.Dropdown(
+                    label="Output Language",
+                    choices=["Thai", "English", "Japanese", "Chinese"],
+                    value="Thai",
+                    interactive=True
+                )
+
                 sum_tasks  = gr.CheckboxGroup(
                     label="Preset Tasks",
                     choices=[
@@ -729,12 +766,21 @@ def build_ui() -> gr.Blocks:
                 # Summarizer events (load only for this tab's dropdown, lightweight)
                 demo.load(fn=get_completed_runs, outputs=[sum_run_id])
                 sum_refresh.click(fn=get_completed_runs, outputs=[sum_run_id])
+                ai_summarizer_tab.select(
+                    fn=get_completed_runs, 
+                    inputs=[], 
+                    outputs=[sum_run_id]
+                ).then(
+                    fn=get_summary_files, 
+                    inputs=[sum_run_id], 
+                    outputs=[sum_files]
+                )
                 sum_run_id.change(fn=get_summary_files, inputs=[sum_run_id], outputs=[sum_files])
                 sum_btn.click(
                     fn=lambda: gr.update(interactive=False), outputs=[sum_btn],
                 ).then(
                     fn=run_ai_summarizer,
-                    inputs=[sum_run_id, sum_tasks, sum_prompt],
+                    inputs=[sum_run_id, sum_tasks, sum_prompt, sum_language],
                     outputs=[sum_logs], show_progress="hidden",
                 ).then(
                     fn=get_summary_files, inputs=[sum_run_id], outputs=[sum_files],

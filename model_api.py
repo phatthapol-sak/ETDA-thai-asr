@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
 """
-Model API — FastAPI GPU Inference Server
-=========================================
+Model API — Cloud-Native API Gateway & DGX Proxy (OpenAI Compatible)
+=====================================================================
 
-Microservice ที่โหลด ML Models (Diarization + ASR) ไว้บน GPU ตลอดเวลา
-แล้วเปิด HTTP endpoints ให้ web-ui / mcp-server เรียกใช้ผ่าน Docker network.
-
-Endpoints:
-  POST /preprocess   — Dereverberation + Noise Reduction (CPU)
-  POST /diarize      — Speaker Diarization (GPU — pyannote 3.1)
-  POST /transcribe   — Thai ASR (GPU — Pathumma Whisper)
-  POST /pipeline     — รัน Pipeline ทั้งหมด (Preprocess → Diarize → ASR)
-  GET  /health       — Health check + GPU status + model info
+Microservice บนเครื่อง Gateway VM (CPU-Only) ทำหน้าที่เป็น:
+1. Audio Preprocessing Gateway (Dereverberation + Noise Reduction)
+2. Diarization Proxy -> Forward ไปที่พอร์ต 7899 ของ DGX
+3. ASR Proxy -> ตัดแบ่งเสียงและ Forward ไปที่พอร์ต 7898 (OpenAI Whisper Format) ของ DGX
 """
 
 from __future__ import annotations
@@ -24,10 +19,11 @@ import os
 import time
 import tempfile
 from pathlib import Path
+from contextlib import asynccontextmanager
 
 import numpy as np
 import soundfile as sf
-import torch
+import requests
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -35,122 +31,44 @@ import uvicorn
 
 load_dotenv()
 
-# ── Logging ───────────────────────────────────────────────────────────────
+# ── Logging Setup ─────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s │ %(levelname)-8s │ %(message)s",
     datefmt="%H:%M:%S",
 )
-log = logging.getLogger("model-api")
+log = logging.getLogger("model-api-gateway")
 
-# ── PyTorch 2.6+ Compatibility Patch (same as main.py) ───────────────────
-_original_torch_load = torch.load
-def _patched_torch_load(*args, **kwargs):
-    kwargs["weights_only"] = False
-    return _original_torch_load(*args, **kwargs)
-torch.load = _patched_torch_load
-
-# ── Torchaudio 2.11+ Compatibility Patch ─────────────────────────────────
-import torchaudio
-if not hasattr(torchaudio, 'AudioMetaData'):
-    class AudioMetaData:
-        def __init__(self, sample_rate, num_frames, num_channels, bits_per_sample, encoding):
-            self.sample_rate = sample_rate
-            self.num_frames = num_frames
-            self.num_channels = num_channels
-            self.bits_per_sample = bits_per_sample
-            self.encoding = encoding
-    torchaudio.AudioMetaData = AudioMetaData
-
-    def _patched_info(filepath, *args, **kwargs):
-        info = sf.info(filepath)
-        return AudioMetaData(
-            sample_rate=info.samplerate,
-            num_frames=info.frames,
-            num_channels=info.channels,
-            bits_per_sample=16,
-            encoding=info.subtype,
-        )
-    torchaudio.info = _patched_info
-if not hasattr(torchaudio, 'list_audio_backends'):
-    torchaudio.list_audio_backends = lambda: ["soundfile"]
-
-
-# ── Constants ─────────────────────────────────────────────────────────────
+# ── DGX Remote Configuration (จากไฟล์ test_remote_pipeline.py) ───────────
+DIARIZATION_BASE_URL = os.environ.get("DIARIZATION_BASE_URL", "http://10.8.0.6:7899").rstrip("/")
+WHISPER_BASE_URL = os.environ.get("WHISPER_BASE_URL", "http://10.8.0.6:7898/v1").rstrip("/")
+WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "whisper-pathumma")
 TARGET_SR = 16_000
-DIARIZATION_MODEL = "pyannote/speaker-diarization-3.1"
-ASR_MODEL = "nectec/Pathumma-whisper-th-large-v3"
 MIN_SEGMENT_DURATION = 0.3
 MAX_SEGMENT_DURATION = 25.0
 
-# ── Global model holders ─────────────────────────────────────────────────────
-asr_pipe = None
-dia_pipeline = None
-models_loaded = False
-_gpu_lock = __import__('threading').Lock()
-
 
 # ═══════════════════════════════════════════════════════════════════════════
-# FastAPI App
+# FastAPI App Lifecycle
 # ═══════════════════════════════════════════════════════════════════════════
-
-from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
-    """Modern lifespan handler for startup/shutdown."""
-    await load_models()
+    log.info("═" * 60)
+    log.info("  🌐 Starting Thai ASR API Gateway (Dual-Port Proxy Mode)")
+    log.info("  🎙️ Diarization Backend : %s", DIARIZATION_BASE_URL)
+    log.info("  🗣️ Whisper ASR Backend : %s (Model: %s)", WHISPER_BASE_URL, WHISPER_MODEL)
+    log.info("  💡 Mode                : CPU-Only Gateway (Zero-VRAM footprint)")
+    log.info("═" * 60)
     yield
-    _gpu_cleanup()
+    log.info("🛑 API Gateway Shutting down...")
 
 app = FastAPI(
-    title="Thai ASR Model API",
-    description="GPU Inference Server for Thai ASR & Speaker Diarization",
-    version="1.0.0",
+    title="Thai ASR API Gateway & DGX Proxy",
+    description="Lightweight CPU Gateway forwarding inference to NVIDIA DGX Supercomputer",
+    version="2.1.0-openai-compatible",
     lifespan=lifespan,
 )
-
-
-# ── Startup: Pre-load ASR model ──────────────────────────────────────────
-async def load_models():
-    """โหลดโมเดล ASR และ Diarization ไว้บน GPU ตั้งแต่เริ่มต้น"""
-    global asr_pipe, dia_pipeline, models_loaded
-
-    hf_token = os.environ.get("HF_TOKEN", "")
-    if not hf_token:
-        log.warning("⚠️ HF_TOKEN not set — models will fail to load!")
-        return
-
-    try:
-        from transformers import pipeline as hf_pipeline
-        from pyannote.audio import Pipeline as PyannotePipeline
-        import huggingface_hub
-        huggingface_hub.login(hf_token)
-
-        device = "cuda:0" if torch.cuda.is_available() else "cpu"
-        dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-
-        log.info("🚀 Loading ASR model: %s", ASR_MODEL)
-        asr_pipe = hf_pipeline(
-            task="automatic-speech-recognition",
-            model=ASR_MODEL,
-            torch_dtype=dtype,
-            device=device,
-            token=hf_token,
-        )
-
-        log.info("🚀 Loading Diarization model: %s", DIARIZATION_MODEL)
-        dia_pipeline = PyannotePipeline.from_pretrained(
-            DIARIZATION_MODEL,
-            use_auth_token=hf_token,
-        )
-        dia_pipeline.to(torch.device(device))
-
-        models_loaded = True
-        log.info("✅ All models loaded and ready!")
-
-    except Exception as e:
-        log.error("❌ Failed to load models: %s", e)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -158,7 +76,6 @@ async def load_models():
 # ═══════════════════════════════════════════════════════════════════════════
 
 def _save_upload_to_temp(upload: UploadFile) -> Path:
-    """บันทึก UploadFile ลง temp file แล้วคืน Path"""
     import shutil as _shutil
     suffix = Path(upload.filename or "audio.wav").suffix or ".wav"
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
@@ -167,11 +84,7 @@ def _save_upload_to_temp(upload: UploadFile) -> Path:
     return Path(tmp.name)
 
 
-def _split_long_segments(
-    segments: list[dict],
-    max_duration: float = MAX_SEGMENT_DURATION,
-) -> list[dict]:
-    """แบ่ง segment ยาวเกิน max_duration ออกเป็นชิ้นย่อย"""
+def _split_long_segments(segments: list[dict], max_duration: float = MAX_SEGMENT_DURATION) -> list[dict]:
     out: list[dict] = []
     for seg in segments:
         duration = seg["end"] - seg["start"]
@@ -189,18 +102,9 @@ def _split_long_segments(
     return out
 
 
-def _gpu_cleanup():
-    """ล้าง VRAM ที่ค้างอยู่"""
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        torch.cuda.synchronize()
-
-
-# ── Audio Processing Utilities ──
+# ── Audio Processing Utilities (CPU Lightweight) ──
 def load_audio(file_path: str):
     import subprocess
-    import tempfile
     p = Path(file_path)
     if p.suffix.lower() not in [".wav", ".flac"]:
         tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
@@ -212,7 +116,7 @@ def load_audio(file_path: str):
             ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         except subprocess.CalledProcessError as e:
             Path(tmp.name).unlink(missing_ok=True)
-            raise RuntimeError(f"FFmpeg failed to extract audio. Maybe the video has no audio track? Error: {e.stderr}")
+            raise RuntimeError(f"FFmpeg extract failed. Error: {e.stderr}")
             
         audio, sr = sf.read(tmp.name, dtype="float32")
         Path(tmp.name).unlink(missing_ok=True)
@@ -227,9 +131,7 @@ def resample(audio_data, orig_sr, target_sr):
 def dereverberate(audio_data, sr):
     from nara_wpe.wpe import wpe
     from nara_wpe.utils import stft, istft
-    # Transpose to (channels, frequencies, time) before WPE
     Y = stft(audio_data[None, :], size=512, shift=128).transpose(0, 2, 1)
-    # Transpose back to (channels, time, frequencies) after WPE
     Z = wpe(Y, taps=10, delay=3, iterations=3, statistics_mode='full').transpose(0, 2, 1)
     return istft(Z, size=512, shift=128)[0]
 
@@ -238,7 +140,8 @@ def reduce_noise(audio_data: np.ndarray, sr: int, prop_decrease: float = 0.6, st
     return nr.reduce_noise(y=audio_data, sr=sr, prop_decrease=prop_decrease, stationary=stationary)
 
 def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float = 0.6, stationary: bool = True, run_dir: str | None = None) -> np.ndarray:
-    import gc
+    from job_state import is_canceled
+
     chunk_len = 30 * sr
     overlap_len = 2 * sr
     step = chunk_len - overlap_len
@@ -253,15 +156,18 @@ def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float 
     total_samples = len(audio_data)
     
     while start < total_samples:
+        if is_canceled():
+            log.info("🚫 Preprocessing aborted by user cancelation.")
+            raise RuntimeError("PipelineCancelled")
+
         if run_dir:
-            pct = 10 + int(20 * (start / total_samples)) # 10 to 30
-            log.info("Preprocessing chunk %ds... (%d%%)", start // sr, pct)
+            pct = 10 + int(20 * (start / total_samples))
+            log.info("CPU Preprocessing chunk %ds... (%d%%)", start // sr, pct)
             
         end = min(start + chunk_len, total_samples)
         chunk = audio_data[start:end].copy()
         
         try:
-            chunk = dereverberate(chunk, sr)
             chunk = reduce_noise(chunk, sr, prop_decrease=prop_decrease, stationary=stationary)
         except Exception as e:
             log.warning("Chunk processing skipped due to error: %s", e)
@@ -269,7 +175,6 @@ def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float 
         target_len = end - start
         actual_len = len(chunk)
         
-        # Match lengths perfectly to avoid broadcast errors from istft padding
         if actual_len > target_len:
             chunk = chunk[:target_len]
         elif actual_len < target_len:
@@ -287,12 +192,10 @@ def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float 
             
         out[start:end] += chunk
         start += step
-        
         del chunk
     
     gc.collect()
     return out
-
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -301,23 +204,26 @@ def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float 
 
 @app.get("/health")
 def health():
-    """Health check — ดูสถานะ GPU และโมเดล"""
-    gpu_info = {}
-    if torch.cuda.is_available():
-        gpu_info = {
-            "gpu_name": torch.cuda.get_device_name(0),
-            "gpu_memory_allocated_mb": round(torch.cuda.memory_allocated(0) / 1024**2, 1),
-            "gpu_memory_reserved_mb": round(torch.cuda.memory_reserved(0) / 1024**2, 1),
-            "gpu_memory_total_mb": round(torch.cuda.get_device_properties(0).total_memory / 1024**2, 1),
-        }
+    """Health check — ตรวจสอบการเชื่อมต่อไปยังทั้ง 2 พอร์ตของเครื่อง DGX"""
+    dia_status, asr_status = "unknown", "unknown"
+    try:
+        r_dia = requests.get(f"{DIARIZATION_BASE_URL}/health", timeout=2)
+        dia_status = "connected" if r_dia.status_code == 200 else f"error ({r_dia.status_code})"
+    except Exception:
+        dia_status = "unreachable"
+
+    try:
+        r_asr = requests.get(f"{WHISPER_BASE_URL}/models", timeout=2)
+        asr_status = "connected" if r_asr.status_code == 200 else f"error ({r_asr.status_code})"
+    except Exception:
+        asr_status = "unreachable"
 
     return {
         "status": "healthy",
-        "cuda_available": torch.cuda.is_available(),
-        "models_loaded": models_loaded,
-        "asr_model": ASR_MODEL,
-        "diarization_model": DIARIZATION_MODEL,
-        **gpu_info,
+        "role": "API Gateway & Dual-Port Proxy",
+        "diarization_backend": {"url": DIARIZATION_BASE_URL, "status": dia_status},
+        "whisper_backend": {"url": WHISPER_BASE_URL, "status": asr_status, "model": WHISPER_MODEL},
+        "zero_vram_mode": True
     }
 
 
@@ -326,30 +232,27 @@ def preprocess(
     audio: UploadFile = File(...),
     prop_decrease: float = Form(0.6),
     stationary_noise: bool = Form(True),
-    skip_preprocess: bool = Form(False),
+    skip_preprocess: bool = Form(True),
     run_dir: str = Form(None),
 ):
-    """Preprocessing: Load → Resample 16kHz → Dereverberation → Noise Reduction
-
-    รับไฟล์เสียง แล้วคืน WAV 16kHz mono ที่ผ่านการปรับปรุงคุณภาพแล้ว
-    """
     tmp_path = _save_upload_to_temp(audio)
     try:
-        # Load & resample
         audio_data, sr = load_audio(str(tmp_path))
         if sr != TARGET_SR:
             audio_data = resample(audio_data, sr, TARGET_SR)
             sr = TARGET_SR
 
         if not skip_preprocess:
+            log.info("🧹 Running CPU Denoise & Dereverberation...")
             audio_data = process_audio_chunked(
                 audio_data, sr, 
                 prop_decrease=prop_decrease, 
                 stationary=stationary_noise,
                 run_dir=run_dir
             )
+        else:
+            log.info("⏩ Skip Preprocessing requested — Passing raw audio through.")
 
-        # Return as WAV bytes
         buf = io.BytesIO()
         sf.write(buf, audio_data, sr, format="WAV", subtype="PCM_16")
         buf.seek(0)
@@ -370,58 +273,36 @@ def diarize(
     max_speakers: int = Form(0),
     run_dir: str = Form(None),
 ):
-    """Speaker Diarization: รับไฟล์ WAV 16kHz แล้วคืน JSON segments แบ่งผู้พูด
-
-    Response:
-        {
-            "segments": [{"speaker": "SPEAKER_00", "start": 0.5, "end": 3.2}, ...],
-            "num_speakers": 2,
-            "num_segments": 42,
-            "elapsed_seconds": 12.5
-        }
-    """
-    if dia_pipeline is None:
-        raise HTTPException(status_code=503, detail="Diarization model is not loaded yet.")
-
+    """Speaker Diarization — ส่งไปที่พอร์ต 7899 ของ DGX"""
     tmp_path = _save_upload_to_temp(audio)
+    target_url = f"{DIARIZATION_BASE_URL}/diarize"
+    log.info("➡️ Forwarding to DGX Diarization: %s", target_url)
     try:
-        from pyannote.audio.pipelines.utils.hook import ProgressHook
+        with open(tmp_path, "rb") as f:
+            files = {"audio": (audio.filename or "audio.wav", f, "audio/wav")}
+            data = {}
+            if min_speakers > 0:
+                data["min_speakers"] = str(min_speakers)
+            if max_speakers > 0:
+                data["max_speakers"] = str(max_speakers)
 
-        t0 = time.time()
-
-        pipe_kwargs: dict = {}
-        if min_speakers > 0:
-            pipe_kwargs["min_speakers"] = min_speakers
-        if max_speakers > 0:
-            pipe_kwargs["max_speakers"] = max_speakers
-
-        log.info("Running diarization…")
-        with _gpu_lock:
-            with ProgressHook() as hook:
-                diarization = dia_pipeline(str(tmp_path), hook=hook, **pipe_kwargs)
-
-        # Extract segments
-        segments: list[dict] = []
-        for turn, _, speaker in diarization.itertracks(yield_label=True):
-            duration = turn.end - turn.start
-            if duration < MIN_SEGMENT_DURATION:
-                continue
-            segments.append({
-                "speaker": speaker,
-                "start": round(turn.start, 3),
-                "end": round(turn.end, 3),
-            })
-
-        num_speakers = len({s["speaker"] for s in segments})
-        elapsed = round(time.time() - t0, 2)
-        log.info("Diarization complete: %d segments, %d speakers (%.1fs)", len(segments), num_speakers, elapsed)
-
-        return {
-            "segments": segments,
-            "num_speakers": num_speakers,
-            "num_segments": len(segments),
-            "elapsed_seconds": elapsed,
-        }
+            resp = requests.post(target_url, files=files, data=data, timeout=600)
+            resp.raise_for_status()
+            
+            result = resp.json()
+            # รองรับผลลัพธ์จาก DGX และจัดฟอร์แมตให้เว็บ UI ใช้ต่อได้ทันที
+            segments = result.get("segments", [])
+            num_speakers = result.get("num_speakers", len({s.get("speaker") for s in segments}))
+            
+            return {
+                "segments": segments,
+                "num_speakers": num_speakers,
+                "num_segments": len(segments),
+                "elapsed_seconds": result.get("elapsed_seconds", 0.0),
+            }
+    except requests.exceptions.RequestException as e:
+        log.error("❌ Diarization API Error: %s", e)
+        raise HTTPException(status_code=502, detail=f"Diarization Backend Error: {str(e)}")
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -433,23 +314,7 @@ def transcribe(
     batch_size: int = Form(1),
     run_dir: str = Form(None),
 ):
-    """Thai ASR: รับไฟล์ WAV 16kHz + segments JSON แล้วคืนข้อความถอดเสียง
-
-    Args:
-        audio     : ไฟล์ WAV 16kHz mono (preprocessed)
-        segments  : JSON string of diarization segments
-        batch_size: ASR batch size (default: 1)
-
-    Response:
-        {
-            "results": [{"speaker": "SPEAKER_00", "start": 0.5, "end": 3.2, "text": "..."}, ...],
-            "total_segments": 42,
-            "elapsed_seconds": 85.3
-        }
-    """
-    if asr_pipe is None:
-        raise HTTPException(status_code=503, detail="ASR model is not loaded yet. Please wait for startup to complete.")
-
+    """Thai ASR — ตัดแบ่งเสียงและส่งไปที่พอร์ต 7898 (OpenAI Whisper Format) ของ DGX"""
     try:
         seg_list = json.loads(segments)
     except json.JSONDecodeError:
@@ -458,19 +323,18 @@ def transcribe(
     tmp_path = _save_upload_to_temp(audio)
     try:
         t0 = time.time()
-
         audio_data, sr = sf.read(str(tmp_path), dtype="float32")
         if sr != TARGET_SR:
-            raise HTTPException(status_code=400, detail=f"Audio must be {TARGET_SR} Hz, got {sr} Hz")
+            audio_data = resample(audio_data, sr, TARGET_SR)
+            sr = TARGET_SR
 
         total_samples = len(audio_data)
-
-        # Split long segments
         seg_list = _split_long_segments(seg_list)
         total_segs = len(seg_list)
 
-        log.info("Transcribing %d segments…", total_segs)
+        log.info("🗣️ Transcribing %d segments via DGX OpenAI Endpoint (%s)...", total_segs, WHISPER_BASE_URL)
         results: list[dict] = []
+        target_url = f"{WHISPER_BASE_URL}/audio/transcriptions"
 
         for idx, seg in enumerate(seg_list):
             start_sample = int(seg["start"] * sr)
@@ -480,19 +344,25 @@ def transcribe(
             if len(chunk) < int(MIN_SEGMENT_DURATION * sr):
                 continue
 
-            out = asr_pipe(
-                chunk,
-                generate_kwargs={
-                    "language": "th",
-                    "task": "transcribe",
-                    "no_repeat_ngram_size": 3,
-                    "repetition_penalty": 1.2,
-                },
-                return_timestamps=True,
-                batch_size=batch_size,
-            )
+            # แปลงชิ้นเสียงย่อยเป็น WAV ใน Ram เพื่อส่งให้ OpenAI endpoint
+            buf = io.BytesIO()
+            sf.write(buf, chunk, sr, format="WAV", subtype="PCM_16")
+            buf.seek(0)
 
-            text = out.get("text", "").strip()
+            try:
+                files = {"file": (f"chunk_{idx}.wav", buf, "audio/wav")}
+                data = {
+                    "model": WHISPER_MODEL,
+                    "language": "th",
+                    "response_format": "json"
+                }
+                resp = requests.post(target_url, files=files, data=data, timeout=60)
+                resp.raise_for_status()
+                text = resp.json().get("text", "").strip()
+            except Exception as e:
+                log.warning("Segment %d/%d transcription failed: %s", idx + 1, total_segs, e)
+                text = ""
+
             results.append({
                 "speaker": seg["speaker"],
                 "start": seg["start"],
@@ -500,11 +370,11 @@ def transcribe(
                 "text": text,
             })
 
-            if (idx + 1) % 5 == 0:
-                log.info("  Progress: %d/%d segments", idx + 1, total_segs)
+            if (idx + 1) % 5 == 0 or (idx + 1) == total_segs:
+                log.info("  Progress: %d/%d segments transcribed", idx + 1, total_segs)
 
         elapsed = round(time.time() - t0, 2)
-        log.info("Transcription complete: %d segments in %.1fs", len(results), elapsed)
+        log.info("✅ Transcription complete: %d segments in %.1fs", len(results), elapsed)
 
         return {
             "results": results,
@@ -526,151 +396,51 @@ def full_pipeline(
     max_speakers: int = Form(0),
     run_dir: str = Form(None),
 ):
-    """Full Pipeline: Preprocess → Diarize → ASR ในครั้งเดียว
-
-    รับไฟล์เสียง (WAV/MP3/MP4) แล้วคืนผลลัพธ์ทั้งหมดเป็น JSON
-
-    Response:
-        {
-            "results": [...],
-            "num_speakers": 2,
-            "total_segments": 42,
-            "preprocessing_seconds": 5.2,
-            "diarization_seconds": 12.5,
-            "transcription_seconds": 85.3,
-            "total_seconds": 103.0
-        }
-    """
-    hf_token = os.environ.get("HF_TOKEN", "")
-    if not hf_token:
-        raise HTTPException(status_code=500, detail="HF_TOKEN is not configured.")
-    if asr_pipe is None:
-        raise HTTPException(status_code=503, detail="ASR model is not loaded yet.")
-
+    """Full Pipeline Gateway — รัน Preprocess -> Diarize -> Transcribe ตามลำดับ"""
     tmp_path = _save_upload_to_temp(audio)
-    preprocessed_path = None
-
     try:
         t_total = time.time()
-
-        # ── Phase 1: Preprocess ───────────────────────────────────────
-        t0 = time.time()
-        log.info("📦 Phase 1: Preprocessing…")
-
+        
+        # 1. Preprocess
         audio_data, sr = load_audio(str(tmp_path))
         if sr != TARGET_SR:
             audio_data = resample(audio_data, sr, TARGET_SR)
             sr = TARGET_SR
-
         if not skip_preprocess:
-            audio_data = process_audio_chunked(
-                audio_data, sr, 
-                prop_decrease=prop_decrease, 
-                stationary=stationary_noise,
-                run_dir=run_dir
-            )
-
-        # Save preprocessed to temp
+            audio_data = process_audio_chunked(audio_data, sr, prop_decrease=prop_decrease, stationary=stationary_noise, run_dir=run_dir)
+            
         _tmp_pre = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
         _tmp_pre.close()
-        preprocessed_path = Path(_tmp_pre.name)
-        sf.write(str(preprocessed_path), audio_data, sr, subtype="PCM_16")
-        t_preprocess = round(time.time() - t0, 2)
-        log.info("✅ Preprocessing done (%.1fs)", t_preprocess)
-
-        # ── Phase 2: Diarization ──────────────────────────────────────
-        t0 = time.time()
-        log.info("🎙️ Phase 2: Speaker Diarization…")
-
-        if dia_pipeline is None:
-            raise HTTPException(status_code=503, detail="Diarization model is not loaded yet.")
-
-        from pyannote.audio.pipelines.utils.hook import ProgressHook
-
-        pipe_kwargs: dict = {}
-        if min_speakers > 0:
-            pipe_kwargs["min_speakers"] = min_speakers
-        if max_speakers > 0:
-            pipe_kwargs["max_speakers"] = max_speakers
-
-        with _gpu_lock:
-            with ProgressHook() as hook:
-                diarization = dia_pipeline(str(preprocessed_path), hook=hook, **pipe_kwargs)
-
-        segments: list[dict] = []
-        for turn, _, speaker in diarization.itertracks(yield_label=True):
-            if turn.end - turn.start < MIN_SEGMENT_DURATION:
-                continue
-            segments.append({
-                "speaker": speaker,
-                "start": round(turn.start, 3),
-                "end": round(turn.end, 3),
-            })
-
-        num_speakers = len({s["speaker"] for s in segments})
-
-        # Cleanup diarization intermediate results from GPU
-        del diarization
-        _gpu_cleanup()
-
-        t_diarize = round(time.time() - t0, 2)
-        log.info("✅ Diarization done: %d segments, %d speakers (%.1fs)", len(segments), num_speakers, t_diarize)
-
-        # ── Phase 3: ASR ──────────────────────────────────────────────
-        t0 = time.time()
-        log.info("🗣️ Phase 3: Thai ASR…")
-
-        audio_data, sr = sf.read(str(preprocessed_path), dtype="float32")
-        total_samples = len(audio_data)
-        segments = _split_long_segments(segments)
-
-        results: list[dict] = []
-        for idx, seg in enumerate(segments):
-            start_sample = int(seg["start"] * sr)
-            end_sample = min(int(seg["end"] * sr), total_samples)
-            chunk = audio_data[start_sample:end_sample]
-
-            if len(chunk) < int(MIN_SEGMENT_DURATION * sr):
-                continue
-
-            out = asr_pipe(
-                chunk,
-                generate_kwargs={
-                    "language": "th",
-                    "task": "transcribe",
-                    "no_repeat_ngram_size": 3,
-                    "repetition_penalty": 1.2,
-                },
-                return_timestamps=True,
-                batch_size=batch_size,
-            )
-
-            text = out.get("text", "").strip()
-            results.append({
-                "speaker": seg["speaker"],
-                "start": seg["start"],
-                "end": seg["end"],
-                "text": text,
-            })
-
-        t_transcribe = round(time.time() - t0, 2)
-        t_total_elapsed = round(time.time() - t_total, 2)
-        log.info("✅ ASR done: %d segments (%.1fs) — Total: %.1fs", len(results), t_transcribe, t_total_elapsed)
-
-        return {
-            "results": results,
-            "num_speakers": num_speakers,
-            "total_segments": len(results),
-            "preprocessing_seconds": t_preprocess,
-            "diarization_seconds": t_diarize,
-            "transcription_seconds": t_transcribe,
-            "total_seconds": t_total_elapsed,
-        }
-
+        pre_path = Path(_tmp_pre.name)
+        sf.write(str(pre_path), audio_data, sr, subtype="PCM_16")
+        
+        try:
+            # 2. Diarize
+            with open(pre_path, "rb") as f:
+                r_dia = requests.post(f"{DIARIZATION_BASE_URL}/diarize", files={"audio": f}, timeout=600)
+                r_dia.raise_for_status()
+            segments = r_dia.json().get("segments", [])
+            
+            # 3. Transcribe
+            with open(pre_path, "rb") as f:
+                r_asr = transcribe(
+                    audio=UploadFile(filename="audio.wav", file=f),
+                    segments=json.dumps(segments),
+                    batch_size=batch_size,
+                    run_dir=run_dir
+                )
+            results = r_asr.get("results", [])
+            
+            return {
+                "results": results,
+                "num_speakers": len({r["speaker"] for r in results}),
+                "total_segments": len(results),
+                "total_seconds": round(time.time() - t_total, 2)
+            }
+        finally:
+            pre_path.unlink(missing_ok=True)
     finally:
         tmp_path.unlink(missing_ok=True)
-        if preprocessed_path:
-            preprocessed_path.unlink(missing_ok=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -678,21 +448,4 @@ def full_pipeline(
 # ═══════════════════════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
-    print("═" * 60)
-    print("  🚀 Thai ASR Model API — GPU Inference Server")
-    print(f"  CUDA available : {torch.cuda.is_available()}")
-    if torch.cuda.is_available():
-        print(f"  GPU            : {torch.cuda.get_device_name(0)}")
-        total_mem = torch.cuda.get_device_properties(0).total_memory / 1024**3
-        print(f"  VRAM           : {total_mem:.1f} GB")
-    print("═" * 60)
-    print()
-    print("  Endpoints:")
-    print("    POST /preprocess  — Audio preprocessing (CPU)")
-    print("    POST /diarize     — Speaker diarization (GPU)")
-    print("    POST /transcribe  — Thai ASR (GPU)")
-    print("    POST /pipeline    — Full pipeline (all-in-one)")
-    print("    GET  /health      — Health check + GPU status")
-    print()
-
     uvicorn.run(app, host="0.0.0.0", port=8002)

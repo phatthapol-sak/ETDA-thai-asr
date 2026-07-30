@@ -43,6 +43,59 @@ from job_state import (
     update_state,
 )
 
+# ── Custom Exceptions & File Saving Helpers ────────────────────────
+class PipelineCancelled(Exception):
+    """Custom exception raised when pipeline is canceled by user."""
+    pass
+
+def save_json(results: list, filepath: Path) -> None:
+    """Save transcript results as JSON."""
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(results, f, ensure_ascii=False, indent=2)
+
+def save_txt(results: list, filepath: Path) -> None:
+    """Save plain text transcript without timestamps."""
+    text_lines = [seg.get("text", "").strip() for seg in results if seg.get("text")]
+    with open(filepath, "w", encoding="utf-8") as f:
+        f.write("\n".join(text_lines))
+
+def _format_timestamp(seconds: float, separator: str = ",") -> str:
+    """Helper to format seconds into HH:MM:SS,mmm or HH:MM:SS.mmm"""
+    if seconds < 0:
+        seconds = 0
+    h, rem = divmod(int(seconds), 3600)
+    m, s = divmod(rem, 60)
+    ms = int(round((seconds - int(seconds)) * 1000))
+    return f"{h:02d}:{m:02d}:{s:02d}{separator}{ms:03d}"
+
+def save_srt(results: list, filepath: Path) -> None:
+    """Save transcript as SRT subtitle file."""
+    lines = []
+    for idx, seg in enumerate(results, 1):
+        start = _format_timestamp(seg.get("start", 0), separator=",")
+        end = _format_timestamp(seg.get("end", 0), separator=",")
+        text = seg.get("text", "").strip()
+        speaker = seg.get("speaker", "")
+        if speaker:
+            text = f"[{speaker}] {text}"
+        lines.append(f"{idx}\n{start} --> {end}\n{text}\n")
+    with open(filepath, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+def save_vtt(results: list, filepath: Path) -> None:
+    """Save transcript as WebVTT subtitle file."""
+    lines = ["WEBVTT\n"]
+    for idx, seg in enumerate(results, 1):
+        start = _format_timestamp(seg.get("start", 0), separator=".")
+        end = _format_timestamp(seg.get("end", 0), separator=".")
+        text = seg.get("text", "").strip()
+        speaker = seg.get("speaker", "")
+        if speaker:
+            text = f"<v {speaker}>{text}"
+        lines.append(f"{idx}\n{start} --> {end}\n{text}\n")
+    with open(filepath, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
 # ── Output directory constants ─────────────────────────────────────
 BASE_DIR = Path(__file__).parent.resolve()
 OUTPUT_BASE = BASE_DIR / "output"
@@ -199,7 +252,6 @@ def _check_cancel(run_dir: Path) -> None:
     if is_canceled():
         set_canceled()
         save_metadata(run_dir, status="canceled")
-        from main import PipelineCancelled
         raise PipelineCancelled("Job canceled by user")
 
 
@@ -245,14 +297,6 @@ def run_pipeline(
     It updates job_state.json at each phase so both the Web UI and
     MCP server can track progress.
     """
-    from main import (
-        PipelineCancelled,
-        save_json,
-        save_srt,
-        save_vtt,
-        save_txt,
-        TARGET_SR,
-    )
 
     if settings is None:
         settings = PipelineSettings()
@@ -296,6 +340,23 @@ def run_pipeline(
             source_metadata=source_metadata or {},
             settings=asdict(settings),
         )
+
+        try:
+            from s3_uploader import _get_s3_client
+            
+            client, bucket = _get_s3_client()
+            if client and bucket:
+                client.upload_file(
+                    str(run_dir / "metadata.json"), 
+                    bucket, 
+                    f"runs/{run_dir.name}/transcripts/metadata.json",
+                    ExtraArgs={'ContentType': 'application/json'}
+                )
+                log.info(f"⚡ Uploaded initial metadata.json to S3 for {run_dir.name}")
+            else:
+                log.warning("S3 client not configured. Skipping initial state upload.")
+        except Exception as e:
+            log.warning(f"Failed to upload initial state to S3: {e}")
 
         clean_audio = run_dir / "preprocessed.wav"
         json_path = run_dir / "transcript.json"
@@ -422,23 +483,34 @@ def run_pipeline(
             completed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
         
-        # Upload results to S3 (fails silently if not configured)
-        upload_success = upload_run_to_s3(run_dir, original_file_name=input_path.name)
-        
-        if upload_success:
-            import shutil
-            shutil.rmtree(run_dir, ignore_errors=True)
-
     except PipelineCancelled:
         set_canceled()
         if run_dir:
             save_metadata(run_dir, status="canceled", completed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     except Exception as e:
-        set_error(f"{type(e).__name__}: {e}")
-        if run_dir:
-            save_metadata(run_dir, status="error", error=str(e), completed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        traceback.print_exc()
+        if is_canceled() or "PipelineCancelled" in str(e):
+            set_canceled()
+            if run_dir:
+                save_metadata(run_dir, status="canceled", completed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            log.info(f"Job canceled during API processing.")
+        else:
+            set_error(f"{type(e).__name__}: {e}")
+            if run_dir:
+                save_metadata(run_dir, status="error", error=str(e), completed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            traceback.print_exc()
     finally:
+        # Force upload everything in run_dir to S3 (including metadata.json indicating errors/cancellations)
+        if run_dir and run_dir.exists():
+            from s3_uploader import upload_run_to_s3
+            import shutil
+            
+            # Upload to S3 (s3_uploader.py will safely skip any files that don't exist)
+            upload_success = upload_run_to_s3(run_dir, original_file_name=input_path.name)
+            
+            # Always delete the run directory from the VM to maintain a zero-footprint (stateless) architecture
+            shutil.rmtree(run_dir, ignore_errors=True)
+            log.info(f"Cleaned up run directory: {run_dir}")
+
         # Delete original file from uploads folder to save space
         original_file = Path(file_path).resolve()
         if UPLOADS_DIR.resolve() in original_file.parents and original_file.is_file():

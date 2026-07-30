@@ -133,7 +133,7 @@ def list_runs_from_s3() -> list[dict] | None:
         log.error(f"Error listing runs from S3: {e}")
         return None
 
-def get_presigned_url(s3_key: str, expiration: int = 3600) -> str | None:
+def get_presigned_url(s3_key: str, expires_in: int = 3600) -> str | None:
     """Generate secure Boto3 presigned URLs for streaming audio/video and downloading artifacts directly from cloud storage."""
     client, s3_bucket = _get_s3_client()
     if not client: return None
@@ -141,7 +141,7 @@ def get_presigned_url(s3_key: str, expiration: int = 3600) -> str | None:
         url = client.generate_presigned_url(
             'get_object',
             Params={'Bucket': s3_bucket, 'Key': s3_key},
-            ExpiresIn=expiration
+            ExpiresIn=expires_in
         )
         return url
     except Exception as e:
