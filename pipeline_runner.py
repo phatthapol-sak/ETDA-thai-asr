@@ -302,6 +302,7 @@ def run_pipeline(
         settings = PipelineSettings()
 
     run_dir = None
+    input_path = None
 
     try:
         run_dir = make_run_dir()
@@ -381,7 +382,6 @@ def run_pipeline(
                 session, "/preprocess",
                 files={"audio": (input_path.name, f)},
                 data={
-                    "run_dir": str(run_dir),
                     "skip_preprocess": str(settings.skip_preprocess).lower(),
                     "prop_decrease": str(settings.prop_decrease),
                     "stationary_noise": str(settings.stationary_noise).lower(),
@@ -407,7 +407,6 @@ def run_pipeline(
                 session, "/diarize",
                 files={"audio": (clean_audio.name, f)},
                 data={
-                    "run_dir": str(run_dir),
                     "min_speakers": str(settings.min_speakers or 0),
                     "max_speakers": str(settings.max_speakers or 0),
                 },
@@ -437,7 +436,6 @@ def run_pipeline(
                 session, "/transcribe",
                 files={"audio": (clean_audio.name, f)},
                 data={
-                    "run_dir": str(run_dir),
                     "segments": json.dumps(segments_json),
                     "batch_size": str(settings.batch_size),
                 },
@@ -505,19 +503,23 @@ def run_pipeline(
             import shutil
             
             # Upload to S3 (s3_uploader.py will safely skip any files that don't exist)
-            upload_success = upload_run_to_s3(run_dir, original_file_name=input_path.name)
+            orig_name = input_path.name if input_path else None
+            upload_success = upload_run_to_s3(run_dir, original_file_name=orig_name)
             
             # Always delete the run directory from the VM to maintain a zero-footprint (stateless) architecture
             shutil.rmtree(run_dir, ignore_errors=True)
             log.info(f"Cleaned up run directory: {run_dir}")
 
         # Delete original file from uploads folder to save space
-        original_file = Path(file_path).resolve()
-        if UPLOADS_DIR.resolve() in original_file.parents and original_file.is_file():
-            try:
-                original_file.unlink()
-            except OSError:
-                pass
+        if input_path is not None:
+            original_file = input_path
+            if UPLOADS_DIR.resolve() in original_file.parents and original_file.is_file():
+                try:
+                    original_file.unlink()
+                except OSError:
+                    pass
+
+        gc.collect()
 
 
 def start_pipeline_thread(
@@ -527,7 +529,13 @@ def start_pipeline_thread(
     source_url: str = "",
     source_metadata: dict = None,
 ) -> None:
-    """Launch run_pipeline in a daemon background thread."""
+    """Launch run_pipeline in a non-daemon background thread.
+
+    Uses a non-daemon thread so that S3 uploads in the finally block
+    are guaranteed to complete even if the main process is shutting down.
+    An atexit handler ensures graceful shutdown by joining the thread.
+    """
+    import atexit
     import threading
 
     t = threading.Thread(
@@ -539,6 +547,14 @@ def start_pipeline_thread(
             "source_url": source_url,
             "source_metadata": source_metadata,
         },
-        daemon=True,
+        daemon=False,
     )
     t.start()
+
+    def _wait_for_pipeline():
+        """Atexit handler: wait up to 120s for S3 upload to finish."""
+        if t.is_alive():
+            log.info("Waiting for pipeline thread to finish before shutdown...")
+            t.join(timeout=120)
+
+    atexit.register(_wait_for_pipeline)

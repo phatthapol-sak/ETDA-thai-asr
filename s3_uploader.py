@@ -1,6 +1,7 @@
 import os
 import json
 import logging
+import re
 from pathlib import Path
 
 # Try to import boto3, but don't fail immediately if not installed
@@ -11,6 +12,9 @@ try:
     BOTO3_AVAILABLE = True
 except ImportError:
     BOTO3_AVAILABLE = False
+
+_SAFE_RUN_ID = re.compile(r"^run_\d{8}_\d{6}$")
+_SAFE_FILENAME = re.compile(r"^[\w.\-]+$")
 
 log = logging.getLogger("uvicorn.error")
 
@@ -135,6 +139,13 @@ def list_runs_from_s3() -> list[dict] | None:
 
 def get_presigned_url(s3_key: str, expires_in: int = 3600) -> str | None:
     """Generate secure Boto3 presigned URLs for streaming audio/video and downloading artifacts directly from cloud storage."""
+    # Validate s3_key to prevent key injection
+    if ".." in s3_key:
+        log.error(f"Path traversal detected in S3 key: {s3_key}")
+        return None
+    # Cap expiration at 1 hour max
+    expires_in = max(60, min(expires_in, 3600))
+
     client, s3_bucket = _get_s3_client()
     if not client: return None
     try:
@@ -150,6 +161,14 @@ def get_presigned_url(s3_key: str, expires_in: int = 3600) -> str | None:
 
 def fetch_transcript_from_s3(run_id: str, filename: str) -> str | None:
     """Fetch raw string content of subtitles or JSON transcripts into memory for UI display."""
+    # Validate inputs to prevent S3 key injection / path traversal
+    if not _SAFE_RUN_ID.match(run_id):
+        log.error(f"Invalid run_id format: {run_id}")
+        return None
+    if not _SAFE_FILENAME.match(filename) or ".." in filename:
+        log.error(f"Invalid filename: {filename}")
+        return None
+
     client, s3_bucket = _get_s3_client()
     if not client: return None
     s3_key = f"runs/{run_id}/transcripts/{filename}"

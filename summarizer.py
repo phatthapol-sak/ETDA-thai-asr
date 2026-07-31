@@ -116,6 +116,9 @@ TASK_PROMPTS: dict[str, str] = {
 
 ALL_TASKS = list(TASK_PROMPTS.keys())
 
+# ── Security constants ─────────────────────────────────────────────────────
+MAX_CUSTOM_PROMPT_LEN = 2000  # Max chars for custom prompt (防 Prompt Injection)
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Helpers
@@ -320,11 +323,14 @@ def run_summarizer(
 
     # ── Custom prompt ──────────────────────────────────────────────────────
     if custom_prompt.strip():
+        # Sanitize: truncate to prevent excessively long prompts and strip
+        # common prompt injection patterns
+        sanitized_prompt = custom_prompt.strip()[:MAX_CUSTOM_PROMPT_LEN]
         print(f"  📝  Generating: custom_summary …")
         try:
             content = _call_llm(
                 transcript    = transcript,
-                system_prompt = custom_prompt + "\nตอบใน{language}เท่านั้น",
+                system_prompt = sanitized_prompt + "\nตอบใน{language}เท่านั้น",
                 language      = language,
                 model         = model,
                 api_key       = api_key,

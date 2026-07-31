@@ -51,6 +51,7 @@ from pipeline_runner import (
     UPLOADS_DIR,
 )
 from s3_uploader import fetch_transcript_from_s3, get_presigned_url
+from utils import validate_run_id, safe_run_dir
 
 mcp = FastMCP(
     "Thai ASR Pipeline",
@@ -318,8 +319,7 @@ def transcribe_url(
                 pass
             break
     if not stable_path:
-        return ("Error: Download completed but could not determine output path.\n"
-                f"Subprocess stdout:\n{result.stdout[-500:] if result.stdout else '(empty)'}")
+        return "Error: Download completed but could not determine output path. Check server logs for details."
 
     # Start pipeline
     settings = _create_settings(
@@ -455,6 +455,11 @@ def get_run_details(run_id: str) -> str:
     Returns:
         Full metadata, settings used, and list of available files for the run.
     """
+    try:
+        validate_run_id(run_id)
+    except ValueError:
+        return f"Error: Invalid run_id format: '{run_id}'."
+
     jobs = list_all_jobs()
     job = next((j for j in jobs if j.get("job_id") == run_id), None)
     
@@ -465,7 +470,7 @@ def get_run_details(run_id: str) -> str:
         output.append("  [S3 integration active. Files are stored securely in cloud storage.]")
         return "\n".join(output)
 
-    run_dir = RUNS_DIR / run_id
+    run_dir = safe_run_dir(RUNS_DIR, run_id)
     if not run_dir.is_dir():
         return f"Error: Run '{run_id}' not found. Use list_history to see available runs."
 
@@ -525,6 +530,11 @@ def get_transcript(run_id: str = "", output_format: str = "srt", max_segments: i
         job = next((j for j in jobs if j.get("job_id") == run_id), None)
 
     if job and "s3_prefix" in job:
+        # Validate run_id format for S3 operations
+        try:
+            validate_run_id(run_id)
+        except ValueError:
+            return f"Error: Invalid run_id format: '{run_id}'."
         # Fetch from S3
         if output_format == "srt":
             content = fetch_transcript_from_s3(run_id, "transcript.srt")
@@ -554,9 +564,12 @@ def get_transcript(run_id: str = "", output_format: str = "srt", max_segments: i
         else:
             return f"Error: Unknown format '{output_format}'. Use 'srt', 'txt', or 'json'."
 
-    run_dir = RUNS_DIR / run_id
+    try:
+        run_dir = safe_run_dir(RUNS_DIR, run_id)
+    except ValueError:
+        return f"Error: Invalid run_id format: '{run_id}'."
     if not run_dir.is_dir():
-        return f"Error: Run directory not found: {run_dir}"
+        return f"Error: Run '{run_id}' not found. Use list_history to see available runs."
 
     if output_format == "srt":
         srt_path = run_dir / "transcript.srt"
@@ -610,6 +623,14 @@ def get_file_download_link(run_id: str, file_type: str, expires_in_minutes: int 
         expires_in_minutes: Link expiration time in minutes (default: 15).
     """
     file_type = file_type.lower()
+
+    try:
+        validate_run_id(run_id)
+    except ValueError:
+        return f"❌ Error: Invalid run_id format: '{run_id}'."
+
+    MAX_EXPIRY_MINUTES = 60
+    expires_in_minutes = max(1, min(expires_in_minutes, MAX_EXPIRY_MINUTES))
     
     if file_type in ["txt", "srt", "vtt", "json"]:
         s3_key = f"runs/{run_id}/transcripts/transcript.{file_type}"
@@ -655,7 +676,12 @@ def summarize_run(
     Returns:
         Summary of what was generated and file paths.
     """
-    run_dir = RUNS_DIR / run_id
+    try:
+        validate_run_id(run_id)
+    except ValueError:
+        return f"Error: Invalid run_id format: '{run_id}'."
+
+    run_dir = safe_run_dir(RUNS_DIR, run_id)
 
     transcript_path = run_dir / "transcript.json"
     if not transcript_path.is_file():
@@ -730,6 +756,17 @@ def summarize_run(
     else:
         result.append("No files were generated. Check the log for errors.")
 
+    # Upload summaries to S3 and cleanup local files (stateless VM)
+    try:
+        from s3_uploader import upload_run_to_s3
+        upload_run_to_s3(run_dir)
+    except Exception:
+        pass
+    finally:
+        import shutil
+        if run_dir.exists():
+            shutil.rmtree(run_dir, ignore_errors=True)
+
     return "\n".join(result)
 
 
@@ -743,7 +780,12 @@ def get_summary_files(run_id: str) -> str:
     Returns:
         List of summary files with their sizes and paths.
     """
-    run_dir = RUNS_DIR / run_id
+    try:
+        validate_run_id(run_id)
+    except ValueError:
+        return f"Error: Invalid run_id format: '{run_id}'."
+
+    run_dir = safe_run_dir(RUNS_DIR, run_id)
     if not run_dir.is_dir():
         return f"Error: Run '{run_id}' not found."
 

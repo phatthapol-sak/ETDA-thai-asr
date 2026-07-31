@@ -19,6 +19,7 @@ State schema:
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +45,7 @@ _DEFAULT_STATE: dict[str, Any] = {
     "progress_pct":     0,
     "progress_message": "",
     "run_dir":          None,
+    "run_id":           None,
     "error":            None,
     "updated_at":       "",
 }
@@ -62,12 +64,18 @@ def _now_iso() -> str:
 
 
 def _write(state: dict[str, Any]) -> None:
-    """Write state dict to disk (caller must hold _lock)."""
+    """Atomically write state dict to disk (caller must hold _lock).
+
+    Uses write-to-temp + os.replace for atomic updates, preventing
+    partial reads on shared volumes (e.g., Docker shared mounts).
+    """
     _ensure_output_dir()
-    STATE_FILE.write_text(
+    tmp_path = STATE_FILE.with_suffix(".tmp")
+    tmp_path.write_text(
         json.dumps(state, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    os.replace(str(tmp_path), str(STATE_FILE))
 
 
 def _read() -> dict[str, Any]:
@@ -141,6 +149,7 @@ def update_state(**kwargs: Any) -> None:
 
 def set_started(run_dir: str) -> None:
     """Transition to 'processing' status and record the run directory."""
+    from pathlib import Path as _Path
     with _file_lock:
         with _lock:
             state = _read()
@@ -149,6 +158,7 @@ def set_started(run_dir: str) -> None:
             state["progress_pct"]     = 0
             state["progress_message"] = "Pipeline starting…"
             state["run_dir"]          = run_dir
+            state["run_id"]           = _Path(run_dir).name if run_dir else None
             state["error"]            = None
             state["updated_at"]       = _now_iso()
             _write(state)
