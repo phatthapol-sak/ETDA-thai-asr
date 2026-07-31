@@ -284,6 +284,7 @@ def view_job_details(evt: gr.SelectData):
     job  = jobs[row_idx]
     jid  = job["job_id"]
     run_dir = RUNS_DIR / jid
+    jid_safe = html_mod.escape(jid)
     is_s3 = "s3_prefix" in job
 
     if is_s3:
@@ -330,8 +331,8 @@ def view_job_details(evt: gr.SelectData):
         )
 
     meta_rows_list = [
-        _row("Job ID",          jid, "🔖"),
-        _row("Name",            meta.get("audio_filename", "—"), "📁"),
+        _row("Job ID",          jid_safe, "🔖"),
+        _row("Name",            html_mod.escape(meta.get("audio_filename", "—")), "📁"),
     ]
     
     src_meta = meta.get("source_metadata", {})
@@ -340,7 +341,8 @@ def view_job_details(evt: gr.SelectData):
         meta_rows_list.insert(3, _row("Video Title", src_meta.get("title", "—"), "📺"))
 
     if meta.get("source_url"):
-        meta_rows_list.append(_row("Link", f"<a href='{meta['source_url']}' target='_blank' style='color:#3b82f6; text-decoration:none; display:inline-block; margin-left:0; padding-left:0;'>{meta['source_url']}</a>", "🔗"))
+        _safe_url = html_mod.escape(meta['source_url'], quote=True)
+        meta_rows_list.append(_row("Link", f"<a href='{_safe_url}' target='_blank' style='color:#3b82f6; text-decoration:none; display:inline-block; margin-left:0; padding-left:0;'>{_safe_url}</a>", "🔗"))
     
     meta_rows_list.extend([
         _row("Status",          f"<span style='color:{status_color};font-weight:600'>{status_text}</span>", "📊"),
@@ -800,9 +802,18 @@ if __name__ == "__main__":
     reset_state()
     demo = build_ui()
     print("\nThai ASR Web UI starting…")
+
+    # Optional authentication via environment variables
+    _gradio_user = os.getenv("GRADIO_USERNAME", "").strip()
+    _gradio_pass = os.getenv("GRADIO_PASSWORD", "").strip()
+    _auth = (_gradio_user, _gradio_pass) if _gradio_user and _gradio_pass else None
+    if _auth:
+        print("  🔒 Authentication enabled (GRADIO_USERNAME set)")
+
     demo.launch(
         server_name="0.0.0.0",
         server_port=7860,
+        auth=_auth,
         share=os.getenv("GRADIO_SHARE", "false").lower() == "true",
         show_error=True,
         allowed_paths=[str(RUNS_DIR.resolve()), str(UPLOADS_DIR.resolve())],
@@ -812,3 +823,4 @@ if __name__ == "__main__":
         ),
         css=".gradio-container { max-width: 1300px !important; width: 100% !important; margin: auto; }",
     )
+

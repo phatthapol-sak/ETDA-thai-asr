@@ -10,6 +10,14 @@ output/
 downloads/
 *.wav
 *.mp3
+*.mp4
+*.mkv
+*.webm
+*.m4a
+*.flac
+*.ogg
+*.log
+job_state.json.lock
 
 # Python
 __pycache__/

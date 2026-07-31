@@ -139,7 +139,7 @@ def reduce_noise(audio_data: np.ndarray, sr: int, prop_decrease: float = 0.6, st
     import noisereduce as nr
     return nr.reduce_noise(y=audio_data, sr=sr, prop_decrease=prop_decrease, stationary=stationary)
 
-def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float = 0.6, stationary: bool = True, run_dir: str | None = None) -> np.ndarray:
+def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float = 0.6, stationary: bool = True, enable_logging: bool = True) -> np.ndarray:
     from job_state import is_canceled
 
     chunk_len = 30 * sr
@@ -160,7 +160,7 @@ def process_audio_chunked(audio_data: np.ndarray, sr: int, prop_decrease: float 
             log.info("🚫 Preprocessing aborted by user cancelation.")
             raise RuntimeError("PipelineCancelled")
 
-        if run_dir:
+        if enable_logging:
             pct = 10 + int(20 * (start / total_samples))
             log.info("CPU Preprocessing chunk %ds... (%d%%)", start // sr, pct)
             
@@ -233,7 +233,6 @@ def preprocess(
     prop_decrease: float = Form(0.6),
     stationary_noise: bool = Form(True),
     skip_preprocess: bool = Form(True),
-    run_dir: str = Form(None),
 ):
     tmp_path = _save_upload_to_temp(audio)
     try:
@@ -248,7 +247,6 @@ def preprocess(
                 audio_data, sr, 
                 prop_decrease=prop_decrease, 
                 stationary=stationary_noise,
-                run_dir=run_dir
             )
         else:
             log.info("⏩ Skip Preprocessing requested — Passing raw audio through.")
@@ -271,7 +269,6 @@ def diarize(
     audio: UploadFile = File(...),
     min_speakers: int = Form(0),
     max_speakers: int = Form(0),
-    run_dir: str = Form(None),
 ):
     """Speaker Diarization — ส่งไปที่พอร์ต 7899 ของ DGX"""
     tmp_path = _save_upload_to_temp(audio)
@@ -312,7 +309,6 @@ def transcribe(
     audio: UploadFile = File(...),
     segments: str = Form(...),
     batch_size: int = Form(1),
-    run_dir: str = Form(None),
 ):
     """Thai ASR — ตัดแบ่งเสียงและส่งไปที่พอร์ต 7898 (OpenAI Whisper Format) ของ DGX"""
     try:
@@ -394,7 +390,6 @@ def full_pipeline(
     stationary_noise: bool = Form(True),
     min_speakers: int = Form(0),
     max_speakers: int = Form(0),
-    run_dir: str = Form(None),
 ):
     """Full Pipeline Gateway — รัน Preprocess -> Diarize -> Transcribe ตามลำดับ"""
     tmp_path = _save_upload_to_temp(audio)
@@ -407,7 +402,7 @@ def full_pipeline(
             audio_data = resample(audio_data, sr, TARGET_SR)
             sr = TARGET_SR
         if not skip_preprocess:
-            audio_data = process_audio_chunked(audio_data, sr, prop_decrease=prop_decrease, stationary=stationary_noise, run_dir=run_dir)
+            audio_data = process_audio_chunked(audio_data, sr, prop_decrease=prop_decrease, stationary=stationary_noise)
             
         _tmp_pre = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
         _tmp_pre.close()
@@ -427,7 +422,6 @@ def full_pipeline(
                     audio=UploadFile(filename="audio.wav", file=f),
                     segments=json.dumps(segments),
                     batch_size=batch_size,
-                    run_dir=run_dir
                 )
             results = r_asr.get("results", [])
             
